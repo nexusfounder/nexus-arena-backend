@@ -1,24 +1,289 @@
-// Production Backend API Router
-// Automatically routes /api/* requests to the live Render cloud backend when on Firebase Hosting
-const _originalFetch = window.fetch;
-const PROD_API_BACKEND = 'https://nexus-arena-backend.onrender.com';
-const IS_DIRECT_BACKEND = window.location.hostname === 'localhost' || 
-    window.location.hostname === '127.0.0.1' || 
-    window.location.hostname.includes('onrender.com') || 
-    window.location.hostname.includes('nexusgamingarena.online');
+// ==========================================
+// BROWSER DEVELOPER TOOLS DETERRENCE & PRODUCTION LOGGER SHIELD
+// ==========================================
+(function() {
+    // 1. Prominent Console Security Warning Banner
+    const _origLog = (typeof console !== 'undefined' && console.log) ? console.log : function() {};
+    try {
+        _origLog(
+            "%cSTOP!%c\nThis is a browser feature intended for developers. Do not paste code or share sensitive tokens here — doing so can compromise your account and tournament credentials.\nNexus Security Shield is active.",
+            "color: #ff0055; font-size: 32px; font-weight: bold; -webkit-text-stroke: 1px black;",
+            "color: #00f2fe; font-size: 14px; font-weight: 500;"
+        );
+    } catch (e) {}
 
-window.fetch = function(input, init) {
-    if (typeof input === 'string' && input.startsWith('/api/')) {
-        if (!IS_DIRECT_BACKEND) {
-            input = PROD_API_BACKEND + input;
-        }
-    } else if (input instanceof Request && input.url && input.url.startsWith('/api/')) {
-        if (!IS_DIRECT_BACKEND) {
-            input = new Request(PROD_API_BACKEND + input.url, input);
-        }
+    // 2. Production Logger Shield - Silence verbose logs in production
+    const isLocalhost = (typeof window !== 'undefined' && window.location) ? (
+        window.location.hostname === 'localhost' || 
+        window.location.hostname === '127.0.0.1'
+    ) : false;
+
+    if (!isLocalhost && typeof window !== 'undefined' && window.console) {
+        const noop = function() {};
+        window.console.log = noop;
+        window.console.debug = noop;
+        window.console.info = noop;
     }
-    return _originalFetch(input, init);
+
+    // 3. DevTools & Context Menu Restrictions removed for accessibility & normal browser inspection
+    if (typeof window !== 'undefined') {
+        window.__nexusDevToolsShield = {
+            isProductionShieldActive: false
+        };
+    }
+})();
+
+// ==========================================
+// R28 PREVIEW & BACKEND ISOLATION POLICY
+// ==========================================
+
+function classifyHost(hostname) {
+    if (typeof hostname !== 'string') return 'UNKNOWN_UNTRUSTED';
+    const h = hostname.toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1') {
+        return 'LOCAL_DEV';
+    }
+    if (h === 'nexus-gaming-arena-28be9.web.app' || 
+        h === 'nexus-gaming-arena-28be9.firebaseapp.com') {
+        return 'FIREBASE_PROD';
+    }
+    // Strict Firebase preview regex: exact project prefix, channel name, and web.app suffix
+    if (/^nexus-gaming-arena-28be9--[a-zA-Z0-9-]+\.web\.app$/.test(h)) {
+        return 'FIREBASE_PREVIEW';
+    }
+    return 'UNKNOWN_UNTRUSTED';
+}
+
+const CURRENT_ENV = (typeof window !== 'undefined' && window.location) 
+    ? classifyHost(window.location.hostname) 
+    : 'UNKNOWN_UNTRUSTED';
+
+const IS_PREVIEW_OR_UNKNOWN = (CURRENT_ENV === 'FIREBASE_PREVIEW' || CURRENT_ENV === 'UNKNOWN_UNTRUSTED');
+
+const NEUTRAL_QR_DATA_URI = "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120' width='120' height='120'%3E%3Crect width='120' height='120' rx='10' fill='%230f172a'/%3E%3Cpath d='M60 40c-6.6 0-12 5.4-12 12v8h-2c-3.3 0-6 2.7-6 6v22c0 3.3 2.7 6 6 6h28c3.3 0 6-2.7 6-6V66c0-3.3-2.7-6-6-6h-2v-8c0-6.6-5.4-12-12-12zm-7 12c0-3.9 3.1-7 7-7s7 3.1 7 7v8H53v-8z' fill='%2338bdf8'/%3E%3Ctext x='60' y='105' font-family='monospace' font-size='8' font-weight='bold' fill='%2394a3b8' text-anchor='middle'%3EPAYMENTS LOCKED%3C/text%3E%3C/svg%3E";
+
+// Expose pure classifier for isolated unit verification
+if (typeof window !== 'undefined') {
+    window.classifyHost = classifyHost;
+}
+
+// 1. WebSocket Isolation Guard
+const _NativeWebSocket = (typeof window !== 'undefined') ? window.WebSocket : undefined;
+if (typeof window !== 'undefined' && _NativeWebSocket) {
+    if (IS_PREVIEW_OR_UNKNOWN) {
+        const BlockedWebSocket = function(url, protocols) {
+            throw new Error("WebSocket connections are disabled in preview environment.");
+        };
+        BlockedWebSocket.prototype = _NativeWebSocket.prototype;
+        BlockedWebSocket.CONNECTING = _NativeWebSocket.CONNECTING;
+        BlockedWebSocket.OPEN = _NativeWebSocket.OPEN;
+        BlockedWebSocket.CLOSING = _NativeWebSocket.CLOSING;
+        BlockedWebSocket.CLOSED = _NativeWebSocket.CLOSED;
+        window.WebSocket = BlockedWebSocket;
+    }
+}
+
+// 2. Transport Isolation (XHR & sendBeacon)
+if (typeof window !== 'undefined' && IS_PREVIEW_OR_UNKNOWN) {
+    if (window.XMLHttpRequest) {
+        const _NativeXHR = window.XMLHttpRequest;
+        window.XMLHttpRequest = function() {
+            throw new Error("XMLHttpRequest is disabled in preview environment.");
+        };
+        window.XMLHttpRequest.prototype = _NativeXHR.prototype;
+    }
+    if (window.navigator && window.navigator.sendBeacon) {
+        window.navigator.sendBeacon = function() {
+            return false;
+        };
+    }
+}
+
+// 3. Centralized Fetch Isolation Router
+const _originalFetch = (typeof window !== 'undefined') ? window.fetch : undefined;
+const PROD_API_BACKEND = 'https://nexus-arena-backend.onrender.com';
+
+const SYNTHETIC_FIXTURES = {
+    '/api/health': {
+        status: 'healthy',
+        environment: 'preview',
+        timestamp: '2026-11-21T00:00:00Z',
+        version: '7.4.4-preview'
+    },
+    '/api/tournaments': [
+        {
+            id: 'mock-t-1',
+            title: 'Nexus Preview Invitational',
+            game: 'BGMI',
+            prize_pool: '50,000 INR (Simulated)',
+            entry_fee: 0,
+            status: 'upcoming',
+            max_teams: 32,
+            registered_teams: 16,
+            start_date: '2026-11-30T18:00:00Z'
+        },
+        {
+            id: 'mock-t-2',
+            title: 'Cyber Clash Solo Showdown',
+            game: 'Free Fire',
+            prize_pool: '25,000 INR (Simulated)',
+            entry_fee: 0,
+            status: 'upcoming',
+            max_teams: 48,
+            registered_teams: 20,
+            start_date: '2026-12-01T15:00:00Z'
+        }
+    ],
+    '/api/leaderboard': [
+        { rank: 1, username: 'ShadowStriker', points: 2840, wins: 42, tier: 'Grandmaster' },
+        { rank: 2, username: 'CyberViper', points: 2610, wins: 38, tier: 'Master' },
+        { rank: 3, username: 'NeonSpectre', points: 2450, wins: 35, tier: 'Diamond' }
+    ]
 };
+
+if (typeof window !== 'undefined') {
+    window.fetch = function(input, init) {
+        // Branch A: Preview and Unknown/Untrusted Isolation Guard
+        if (IS_PREVIEW_OR_UNKNOWN) {
+            let rawPath = '';
+            let effectiveMethod = 'GET';
+
+            // Step 1: Input Type Validation & Method Resolution
+            if (typeof input === 'string') {
+                rawPath = input;
+                if (init && typeof init.method === 'string' && init.method.trim()) {
+                    effectiveMethod = init.method.trim().toUpperCase();
+                } else {
+                    effectiveMethod = 'GET';
+                }
+            } else if (input instanceof Request) {
+                rawPath = input.url;
+                if (init && typeof init.method === 'string' && init.method.trim()) {
+                    effectiveMethod = init.method.trim().toUpperCase();
+                } else if (input.method) {
+                    effectiveMethod = input.method.toUpperCase();
+                } else {
+                    effectiveMethod = 'GET';
+                }
+            } else {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'UNSUPPORTED_INPUT_TYPE',
+                    message: 'Only relative string paths or relative Request instances are supported in preview.'
+                }), {
+                    status: 403,
+                    headers: { 'Content-Type': 'application/json' }
+                }));
+            }
+
+            // Step 2: Raw-Path Pre-Validation (BEFORE Any URL Parsing)
+            if (rawPath.indexOf('\\') !== -1) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'MALFORMED_URL_REJECTED',
+                    message: 'Backslashes are rejected.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+            if (/%(?![0-9a-fA-F]{2})/.test(rawPath)) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'MALFORMED_URL_REJECTED',
+                    message: 'Malformed percent escape sequence.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+            if (/%25/i.test(rawPath)) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'MALFORMED_URL_REJECTED',
+                    message: 'Double-encoded sequences are rejected.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+            if (rawPath.indexOf('..') !== -1) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'TRAVERSAL_REJECTED',
+                    message: 'Path traversal sequences are rejected.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+            if (/%2e/i.test(rawPath)) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'TRAVERSAL_REJECTED',
+                    message: 'Encoded dot segments are rejected.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+            if (/(%2f|%5c)/i.test(rawPath)) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'TRAVERSAL_REJECTED',
+                    message: 'Encoded path separators are rejected.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+
+            // Step 3: Absolute Protocol / Scheme Rejection
+            if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawPath) || rawPath.startsWith('//') || rawPath.indexOf('://') !== -1) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'ABSOLUTE_URL_REJECTED',
+                    message: 'Absolute destinations are prohibited in preview mode.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+            if (!rawPath.startsWith('/')) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'ABSOLUTE_URL_REJECTED',
+                    message: 'Only relative endpoints starting with / are allowed.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+
+            // Step 4: URL Normalization via Virtual Origin
+            let parsedUrl;
+            try {
+                parsedUrl = new URL(rawPath, 'https://preview.local');
+            } catch (e) {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'MALFORMED_URL_REJECTED',
+                    message: 'Invalid URL string.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+
+            if (parsedUrl.origin !== 'https://preview.local') {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'ORIGIN_ESCAPE_REJECTED',
+                    message: 'Origin escape attempted.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+
+            // Step 5: Method Enforcement (Strict GET-Only)
+            if (effectiveMethod !== 'GET') {
+                return Promise.resolve(new Response(JSON.stringify({
+                    error: 'METHOD_BLOCKED',
+                    message: 'Only GET requests are permitted in preview mode. Mutations blocked.'
+                }), { status: 403, headers: { 'Content-Type': 'application/json' } }));
+            }
+
+            // Step 6: Synthetic Allowlist Lookup
+            const endpointKey = parsedUrl.pathname;
+            if (Object.prototype.hasOwnProperty.call(SYNTHETIC_FIXTURES, endpointKey)) {
+                return Promise.resolve(new Response(JSON.stringify(SYNTHETIC_FIXTURES[endpointKey]), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' }
+                }));
+            }
+
+            return Promise.resolve(new Response(JSON.stringify({
+                error: 'UNKNOWN_PREVIEW_ENDPOINT',
+                message: 'Endpoint not available in preview mode.'
+            }), {
+                status: 404,
+                headers: { 'Content-Type': 'application/json' }
+            }));
+        }
+
+        // Branch B: Production Backend Rewriting
+        if (CURRENT_ENV === 'FIREBASE_PROD') {
+            if (typeof input === 'string' && input.startsWith('/api/')) {
+                input = PROD_API_BACKEND + input;
+            } else if (input instanceof Request && input.url && input.url.startsWith('/api/')) {
+                input = new Request(PROD_API_BACKEND + input.url, input);
+            }
+        }
+
+        // Branch C: Localhost / Production Native Pass-Through
+        return _originalFetch(input, init);
+    };
+}
 
 // Global HTML Sanitizer
 function escapeHtml(str) {
@@ -105,14 +370,14 @@ const DEFAULT_PAYMENT_CONFIG = {
     bank_account_type: "CURRENT_NODAL_ESCROW",
     bank_branch: "Bandra Kurla Complex, Mumbai",
 
-    // Payment Gateway Aggregator (Razorpay / Cashfree / Stripe / Paytm)
+    // Payment Gateway Aggregator (Public Gateway Client Configurations Only)
+    // NOTE (Stage 5B.1 Security Hardening): Private gateway secrets (RAZORPAY_KEY_SECRET,
+    // CASHFREE_SECRET_KEY, Webhook secrets) are NEVER stored in browser storage.
+    // They are managed exclusively through server-side environment variables.
     active_gateway: "RAZORPAY",
     gateway_environment: "LIVE",
     razorpay_key_id: "rzp_live_9x8kL2mP01qR4",
-    razorpay_key_secret: "••••••••••••••••••••••••",
     cashfree_app_id: "cf_live_app_091823746",
-    cashfree_secret_key: "••••••••••••••••••••••••",
-    webhook_secret: "whsec_nexus_live_77391024",
     auto_reconcile: true,
     last_updated: new Date().toISOString()
 };
@@ -121,7 +386,22 @@ function getPaymentConfig() {
     try {
         const saved = localStorage.getItem("nexus_payment_config");
         if (saved) {
-            return { ...DEFAULT_PAYMENT_CONFIG, ...JSON.parse(saved) };
+            const parsed = JSON.parse(saved);
+            // SECURITY HARDENING (Stage 5B.1): Purge private gateway secrets from browser storage
+            const sensitiveKeys = ['razorpay_key_secret', 'cashfree_secret_key', 'webhook_secret', 'secret_key', 'api_secret', 'private_key'];
+            let mutated = false;
+            for (const key of sensitiveKeys) {
+                if (key in parsed) {
+                    delete parsed[key];
+                    mutated = true;
+                }
+            }
+            if (mutated) {
+                try {
+                    localStorage.setItem("nexus_payment_config", JSON.stringify(parsed));
+                } catch (e) {}
+            }
+            return { ...DEFAULT_PAYMENT_CONFIG, ...parsed };
         }
     } catch (e) {}
     return { ...DEFAULT_PAYMENT_CONFIG };
@@ -129,11 +409,20 @@ function getPaymentConfig() {
 
 function savePaymentConfig(newConfig) {
     const current = getPaymentConfig();
+    // SECURITY HARDENING (Stage 5B.1): Strictly filter out any private gateway secrets
+    const sanitizedConfig = { ...newConfig };
+    const sensitiveKeys = ['razorpay_key_secret', 'cashfree_secret_key', 'webhook_secret', 'secret_key', 'api_secret', 'private_key'];
+    for (const key of sensitiveKeys) {
+        delete sanitizedConfig[key];
+    }
     const updated = {
         ...current,
-        ...newConfig,
+        ...sanitizedConfig,
         last_updated: new Date().toISOString()
     };
+    for (const key of sensitiveKeys) {
+        delete updated[key];
+    }
     try {
         localStorage.setItem("nexus_payment_config", JSON.stringify(updated));
     } catch (e) {}
@@ -163,7 +452,12 @@ let state = {
     user: null,
     token: null,
     walletBalance: 0.00,
+    walletBalanceStatus: 'unauthenticated', // 'unauthenticated' | 'loading' | 'verified' | 'unavailable'
     nexusCoins: 0,
+    nexusCoinsStatus: 'unauthenticated', // 'unauthenticated' | 'loading' | 'verified' | 'unavailable'
+    transactions: [],
+    transactionsStatus: 'idle', // 'idle' | 'loading' | 'success' | 'error' | 'cached'
+    transactionsSource: null,   // null | 'server' | 'cache'
     dailyStreak: 0,
     referralCode: "",
     paymentConfig: getPaymentConfig(),
@@ -438,6 +732,10 @@ function initHeroCountdown() {
 // ==========================================
 
 function initWebSocket() {
+    if (IS_PREVIEW_OR_UNKNOWN) {
+        console.info("[WebSocket] Live WebSocket disabled in Preview / Isolated environment.");
+        return;
+    }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${protocol}//${window.location.host}/ws/live`;
     try {
@@ -495,6 +793,10 @@ let firebaseDb = null;
 let firebaseStorage = null;
 
 function initFirebaseServices() {
+    if (IS_PREVIEW_OR_UNKNOWN) {
+        console.info("[Firebase] Services disabled in Preview / Isolated environment.");
+        return;
+    }
     if (typeof firebase === 'undefined') {
         console.warn("[Firebase] SDK script not loaded yet.");
         return;
@@ -511,7 +813,7 @@ function initFirebaseServices() {
         if (typeof firebase.storage === 'function') {
             try { firebaseStorage = firebase.storage(); } catch (stErr) { console.warn("[Firebase Storage]", stErr); }
         }
-        console.log("⚡ [Firebase] Services initialized for:", firebaseConfig.projectId);
+        console.log("⚡ [Firebase] Services initialized.");
 
         // Check for Google redirect result (crucial for mobile devices)
         if (firebase.auth && typeof firebase.auth === 'function') {
@@ -708,7 +1010,7 @@ async function uploadFileToFirebaseStorage(file, folder = 'games') {
 
         const uploadTask = await storageRef.put(file, metadata);
         const downloadUrl = await uploadTask.ref.getDownloadURL();
-        console.log("[Firebase Storage] Uploaded to cloud:", downloadUrl);
+        console.log("[Firebase Storage] File upload completed.");
         return downloadUrl;
     } catch (err) {
         console.warn("[Firebase Storage] Cloud bucket pending activation or restricted:", err);
@@ -746,7 +1048,7 @@ function populateRememberedCredentials() {
             if (loginUser) loginUser.value = rememberedUser;
         }
     } catch (e) {
-        console.warn("populateRememberedCredentials error:", e);
+        console.warn("populateRememberedCredentials error");
     }
 }
 window.populateRememberedCredentials = populateRememberedCredentials;
@@ -809,7 +1111,7 @@ window.initRememberMeCheckboxListeners = initRememberMeCheckboxListeners;
 
 function saveUserAuthSession(userData, token, rememberMe = true, inputIdentifier = "") {
     if (!userData || typeof userData !== 'object' || (!userData.username && !userData.id)) {
-        console.warn("Invalid userData passed to saveUserAuthSession", userData);
+        console.warn("Invalid userData passed to saveUserAuthSession");
         try {
             localStorage.removeItem("nexus_user");
             localStorage.removeItem("nexus_token");
@@ -866,7 +1168,7 @@ async function initCurrentUser() {
             if (parsedUser && (parsedUser.username || parsedUser.id)) {
                 const role = (parsedUser.role || '').toUpperCase();
                 const uname = (parsedUser.username || '').toLowerCase();
-                const isAdmin = (role === 'ADMIN' || role === 'SUPERADMIN' || role === 'CO_ADMIN' || uname === 'wolfy' || uname === 'admin');
+                const isAdmin = (role === 'ADMIN' || role === 'SUPERADMIN' || role === 'CO_ADMIN');
 
                 // Persistent Admin Session: Admin remains logged in on mobile/desktop reload
 
@@ -878,20 +1180,27 @@ async function initCurrentUser() {
                     localStorage.setItem("nexus_last_activity", Date.now().toString());
 
                     if (state.user.role === 'GUEST' || state.user.is_guest) {
-                        state.walletBalance = Number(state.user.wallet_balance || 0.00);
-                        state.nexusCoins = Number(state.user.nexus_coins || 500);
+                        state.walletBalance = (state.user.wallet_balance !== undefined && state.user.wallet_balance !== null) ? Number(state.user.wallet_balance) : 0.00;
+                        state.nexusCoins = (state.user.nexus_coins !== undefined && state.user.nexus_coins !== null) ? Number(state.user.nexus_coins) : 0;
+                        state.walletBalanceStatus = 'verified';
+                        state.nexusCoinsStatus = 'verified';
                         state.dailyStreak = Number(state.user.daily_streak || 1);
                         state.referralCode = state.user.referral_code || `GUEST_${state.user.username}`;
                         enterArenaApp();
                         return;
                     }
 
-                    // Strict role-based wallet/coins restoration for Players
-                    state.walletBalance = Number(state.user.wallet_balance !== undefined ? state.user.wallet_balance : 5000.00);
-                    state.nexusCoins = Number(state.user.nexus_coins || 1000);
-                    state.dailyStreak = Number(state.user.daily_streak || 3);
+                    // Strict role-based wallet/coins restoration for Players:
+                    // Balances are marked loading while fetchFreshUserProfile() verifies with authoritative server.
+                    // Retain previously cached values only for internal recovery without presenting them as verified.
+                    state.walletBalance = (state.user.wallet_balance !== undefined && state.user.wallet_balance !== null) ? Number(state.user.wallet_balance) : null;
+                    state.nexusCoins = (state.user.nexus_coins !== undefined && state.user.nexus_coins !== null) ? Number(state.user.nexus_coins) : null;
+                    state.walletBalanceStatus = 'loading';
+                    state.nexusCoinsStatus = 'loading';
+                    state.dailyStreak = Number(state.user.daily_streak || 1);
                     state.referralCode = state.user.referral_code || `${(state.user.username || 'PLAYER').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}_PRO`;
                     enterArenaApp();
+                    fetchFreshUserProfile();
                     return;
                 } else {
                     // Remember Me was explicitly turned off: clear session on app close
@@ -931,31 +1240,71 @@ async function fetchFreshUserProfile() {
         if (res.ok) {
             const data = await res.json();
             if (data && data.user) {
-                // If local user has a custom base64 photo and backend returned default dicebear seed, preserve custom!
-                const backendAvatar = data.user.avatar_url;
-                const isCustomLocal = state.user.avatar_url && (state.user.avatar_url.startsWith("data:") || state.user.avatar_url.includes("Custom"));
-                const isDefaultBackend = !backendAvatar || backendAvatar.includes("seed=");
-                const finalAvatar = (isCustomLocal && isDefaultBackend) ? state.user.avatar_url : (backendAvatar || state.user.avatar_url);
+                // Server database state is authoritative
+                const finalAvatar = data.user.avatar_url || state.user.avatar_url;
 
                 state.user = {
                     ...state.user,
                     ...data.user,
                     avatar_url: finalAvatar
                 };
-                if (data.wallet && data.wallet.balance !== undefined) {
+                if (data.wallet && data.wallet.balance !== undefined && data.wallet.balance !== null) {
                     state.walletBalance = Number(data.wallet.balance);
+                    state.walletBalanceStatus = 'verified';
+                } else if (data.user && data.user.wallet_balance !== undefined && data.user.wallet_balance !== null) {
+                    state.walletBalance = Number(data.user.wallet_balance);
+                    state.walletBalanceStatus = 'verified';
+                } else {
+                    state.walletBalanceStatus = 'unavailable';
                 }
-                if (data.user.nexus_coins !== undefined) {
+
+                if (data.user.nexus_coins !== undefined && data.user.nexus_coins !== null) {
                     state.nexusCoins = Number(data.user.nexus_coins);
+                    state.nexusCoinsStatus = 'verified';
+                } else {
+                    state.nexusCoinsStatus = 'unavailable';
                 }
+
                 try {
                     localStorage.setItem("nexus_user", JSON.stringify(state.user));
                 } catch(e) {}
                 updateHeaderProfile();
+                populateGamerAccountInfo();
+            } else {
+                state.walletBalanceStatus = 'unavailable';
+                state.nexusCoinsStatus = 'unavailable';
+                updateHeaderProfile();
+                populateGamerAccountInfo();
             }
+        } else if (res.status === 401 || res.status === 403) {
+            console.warn("[ProfileSync] Session unverified or expired on server. Purging credentials.");
+            state.user = null;
+            state.token = null;
+            state.walletBalance = 0.00;
+            state.nexusCoins = 0;
+            state.walletBalanceStatus = 'unauthenticated';
+            state.nexusCoinsStatus = 'unauthenticated';
+            try {
+                localStorage.removeItem("nexus_user");
+                localStorage.removeItem("nexus_token");
+                sessionStorage.removeItem("nexus_active_session");
+            } catch(e) {}
+            showLandingGateway();
+        } else {
+            console.warn("[ProfileSync] Server returned non-OK status:", res.status);
+            state.walletBalanceStatus = 'unavailable';
+            state.nexusCoinsStatus = 'unavailable';
+            updateHeaderProfile();
+            populateGamerAccountInfo();
         }
     } catch(err) {
-        console.warn("[ProfileSync] Background sync notice:", err);
+        // Network unavailable: Preserve cached session without wiping genuine data
+        // Mark balance as unavailable (cannot be verified with server)
+        console.warn("[ProfileSync] Background sync network error:", err);
+        state.walletBalanceStatus = 'unavailable';
+        state.nexusCoinsStatus = 'unavailable';
+        updateHeaderProfile();
+        populateGamerAccountInfo();
     }
 }
 window.fetchFreshUserProfile = fetchFreshUserProfile;
@@ -987,6 +1336,16 @@ function enterArenaApp(isFreshLogin = false) {
         if (cb) cb.style.display = "";
         closeModal("modal-login");
     }
+    // Stage 4A: Restore mobile bottom dock on mobile devices and floating feedback
+    const bottomDock = document.getElementById("mobile-bottom-dock");
+    if (bottomDock) {
+        bottomDock.style.display = "";
+    }
+    const floatingFeedback = document.getElementById("btn-floating-feedback");
+    if (floatingFeedback) {
+        floatingFeedback.style.display = "";
+    }
+
     updateHeaderProfile();
     if (typeof window.scrollTo === 'function') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -995,6 +1354,13 @@ function enterArenaApp(isFreshLogin = false) {
     if (state.user) {
         if (typeof registerCurrentDeviceSession === 'function') registerCurrentDeviceSession(state.user);
         if (typeof setupUserSessionWatcher === 'function') setupUserSessionWatcher(state.user.id || state.user.username);
+    }
+
+    // Master Admin Login Experience: Direct routing to Admin Console on fresh login
+    if (isFreshLogin && typeof isMainAdminUser === 'function' && isMainAdminUser()) {
+        if (typeof switchTab === 'function') {
+            switchTab('admin');
+        }
     }
 
     // Start auto-logout inactivity tracker
@@ -1041,6 +1407,16 @@ function showLandingGateway() {
     // Stop inactivity tracker when on landing page
     if (typeof stopInactivityTracker === 'function') {
         stopInactivityTracker();
+    }
+
+    // Stage 4A: Hide mobile bottom dock and floating controls on logout / landing gateway
+    const bottomDock = document.getElementById("mobile-bottom-dock");
+    if (bottomDock) {
+        bottomDock.style.display = "none";
+    }
+    const floatingFeedback = document.getElementById("btn-floating-feedback");
+    if (floatingFeedback) {
+        floatingFeedback.style.display = "none";
     }
     if (typeof updateHeaderProfile === 'function') {
         updateHeaderProfile();
@@ -1142,7 +1518,7 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
             if (data.status === "VERIFICATION_REQUIRED") {
                 if (typeof playCyberSound === 'function') playCyberSound('error');
                 showToast("📬 " + data.message, "warning");
-                openAccountVerificationModal(data.email || u, data.demo_otp || "");
+                openAccountVerificationModal(data.email || u, "");
                 return false;
             }
             recordFailedAttempt(data.detail || "❌ Invalid credentials. Access denied.");
@@ -1157,7 +1533,7 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
             if (data.status === "VERIFICATION_REQUIRED") {
                 if (typeof playCyberSound === 'function') playCyberSound('warning');
                 showToast("📬 " + (data.message || "Account pending verification. Please validate your OTP."), "info");
-                openAccountVerificationModal(data.email || u, data.demo_otp || "");
+                openAccountVerificationModal(data.email || u, "");
                 return false;
             }
 
@@ -1188,10 +1564,8 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
                     showToast("Enter your 6-digit Authenticator code", "info");
                 }
 
-                if (data.demo_otp && demoChip) {
-                    demoChip.innerHTML = `<span onclick="autoFillLogin2FA('${data.demo_otp}')" class="cursor-pointer text-[10px] text-amber-300 font-mono bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/30">Demo OTP: <strong>${data.demo_otp}</strong> (Click to fill)</span>`;
-                    demoChip.classList.remove("hidden");
-                    if (inputEl) inputEl.value = data.demo_otp;
+                if (demoChip) {
+                    demoChip.classList.add("hidden");
                 }
 
                 if (inputEl) inputEl.focus();
@@ -1203,108 +1577,46 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
                 localStorage.removeItem(attemptsKey);
                 state.token = data.token;
                 state.user = data.user;
-                state.walletBalance = data.user.wallet_balance !== undefined ? data.user.wallet_balance : (data.user.role === 'ADMIN' ? 50000.00 : 1500.00);
-                state.nexusCoins = data.user.nexus_coins || 1000;
+                if (data.user.wallet_balance !== undefined && data.user.wallet_balance !== null) {
+                    state.walletBalance = Number(data.user.wallet_balance);
+                    state.walletBalanceStatus = 'verified';
+                } else {
+                    state.walletBalance = null;
+                    state.walletBalanceStatus = 'unavailable';
+                }
+                if (data.user.nexus_coins !== undefined && data.user.nexus_coins !== null) {
+                    state.nexusCoins = Number(data.user.nexus_coins);
+                    state.nexusCoinsStatus = 'verified';
+                } else {
+                    state.nexusCoins = null;
+                    state.nexusCoinsStatus = 'unavailable';
+                }
                 saveUserAuthSession(data.user, data.token, rememberMe, u);
                 enterArenaApp(true);
                 closeModal("modal-login");
                 if (typeof playCyberSound === 'function') playCyberSound('success');
                 updateHeaderProfile();
+                populateGamerAccountInfo();
                 loadTransactions();
                 showToast(`🎮 Welcome back, ${data.user.username}!`, "success");
+                fetchFreshUserProfile();
                 return true;
             }
         }
     } catch (apiErr) {
-        // Backend offline or unreachable (Firebase CDN static mode)
-    }
-
-    if (backendProcessed) return false;
-
-    // 2. Client-Side Cryptographic Password Verification Mode (Firebase Hosting CDN)
-    let registeredUsers = [];
-    try {
-        registeredUsers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-    } catch (err) {
-        registeredUsers = [];
-    }
-
-    let matchedUser = registeredUsers.find(rg => 
-        (rg.username && rg.username.toLowerCase() === uLower) || 
-        (rg.email && rg.email.toLowerCase() === uLower) || 
-        (rg.phone && rg.phone === u)
-    );
-
-    // Auto-seed default Administrator if not yet in local storage
-    if (!matchedUser && (uLower === 'admin' || uLower === 'admin@nexusarena.gg')) {
-        matchedUser = {
-            id: '1df0658a-6b41-40b4-abb9-1b14acc58a27',
-            username: 'admin',
-            email: 'admin@nexusgamingarena.online',
-            role: 'ADMIN',
-            avatar_url: 'https://api.dicebear.com/7.x/bottts/svg?seed=admin',
-            two_factor_enabled: false,
-            phone_verified: true,
-            elo_rating: 2600,
-            wallet_balance: 50000.00,
-            nexus_coins: 10000,
-            created_at: new Date().toISOString()
-        };
-        registeredUsers.push(matchedUser);
-        try { localStorage.setItem("nexus_registered_gamers", JSON.stringify(registeredUsers)); } catch(e){}
-    }
-
-    if (!matchedUser) {
+        console.warn("[Auth] Backend authentication service unreachable:", apiErr);
         if (typeof playCyberSound === 'function') playCyberSound('error');
-        showToast("❌ Account not found. Please verify your username/email or sign up.", "error");
+        showToast("❌ Authentication service unavailable. Please check your connection and try again.", "error");
         return false;
     }
 
-    // STRICT CRYPTOGRAPHIC PASSWORD VERIFICATION
-    const enteredHash = await hashPassword(p);
-    let passMatches = (matchedUser.password_hash && matchedUser.password_hash === enteredHash) ||
-                      (matchedUser.password && matchedUser.password === p);
-
-    // Staging admin fallback passwords
-    if (!passMatches && (uLower === 'admin' || uLower === 'admin@nexusarena.gg')) {
-        if (p === 'admin' || p === 'password123' || p === 'Admin@123' || p === 'Admin') {
-            passMatches = true;
-        }
-    }
-
-    if (!passMatches) {
-        recordFailedAttempt("❌ Incorrect password. Access denied.");
+    if (!backendProcessed) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Authentication service unavailable. Please check your connection and try again.", "error");
         return false;
     }
 
-    // Password verified! Clear lockout counters
-    localStorage.removeItem(lockoutKey);
-    localStorage.removeItem(attemptsKey);
-
-    // If 2FA is enabled on user account, enforce 2FA verification
-    if (matchedUser.two_factor_enabled) {
-        if (!c2fa) {
-            const landingBox = document.getElementById("landing-login-2fa-container");
-            if (landingBox) landingBox.classList.remove("hidden");
-            const modalBox = document.getElementById("login-2fa-container");
-            if (modalBox) modalBox.classList.remove("hidden");
-            showToast("Enter your 6-digit Authenticator code", "info");
-            return false;
-        }
-    }
-
-    // Authenticated successfully!
-    state.user = matchedUser;
-    state.walletBalance = matchedUser.wallet_balance !== undefined ? matchedUser.wallet_balance : (matchedUser.role === 'ADMIN' ? 50000.00 : 1500.00);
-    state.nexusCoins = matchedUser.nexus_coins || 1000;
-    state.token = "secure_token_" + Date.now();
-    saveUserAuthSession(matchedUser, state.token, rememberMe, u);
-    enterArenaApp(true);
-    closeModal("modal-login");
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    updateHeaderProfile();
-    showToast(`✓ Welcome back, ${matchedUser.username}! Credentials verified.`, "success");
-    return true;
+    return false;
 }
 window.performUnifiedLogin = performUnifiedLogin;
 
@@ -1315,6 +1627,11 @@ async function handleLandingLogin(e) {
     const p = (document.getElementById("landing-login-pass")?.value || "").trim();
     const c2fa = (document.getElementById("landing-login-2fa-code")?.value || "").trim();
     const rememberMe = Boolean(document.getElementById("landing-remember-me")?.checked);
+
+    if (window._pendingGoogleAuth && c2fa) {
+        return await handleGoogleAuthSuccess(window._pendingGoogleAuth, c2fa);
+    }
+
     return await performUnifiedLogin(u, p, c2fa, rememberMe);
 }
 
@@ -1332,7 +1649,7 @@ function handleLandingPlayAsGuest() {
         role: "GUEST",
         is_guest: true,
         wallet_balance: 0.00,
-        nexus_coins: 100, // Starter Welcome Coins!
+        nexus_coins: 0,
         elo_rating: 1000,
         rank_tier: "BRONZE_RECRUIT",
         daily_streak: 1,
@@ -1343,7 +1660,7 @@ function handleLandingPlayAsGuest() {
 
     state.user = guestUser;
     state.walletBalance = 0.00;
-    state.nexusCoins = 100;
+    state.nexusCoins = 0;
     state.dailyStreak = 1;
     state.referralCode = guestUser.referral_code;
 
@@ -1352,7 +1669,7 @@ function handleLandingPlayAsGuest() {
 
     enterArenaApp();
     if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`⚡ Guest Pass Activated: Welcome ${guestUsername}! +100 Starter Welcome Coins credited.`, "success");
+    showToast(`⚡ Guest Pass Activated: Welcome ${guestUsername}!`, "success");
 }
 
 async function handleLandingRegister(e) {
@@ -1379,45 +1696,64 @@ async function handleLandingRegister(e) {
         return;
     }
 
-    const newUser = {
-        id: "usr_" + Date.now(),
-        username: username,
-        email: email,
-        phone: mobile,
-        role: "PLAYER",
-        is_guest: false,
-        wallet_balance: 500.00,
-        nexus_coins: 1000,
-        elo_rating: 1200,
-        rank_tier: "SILVER_SCOUT",
-        daily_streak: 1,
-        referral_code: `${username.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}_PRO`,
-        avatar_url: `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`,
-        created_at: new Date().toISOString()
-    };
-
-    let registeredUsers = [];
     try {
-        registeredUsers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-    } catch (err) {
-        registeredUsers = [];
+        const regRes = await fetch("/api/auth/register", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                username: username,
+                email: email,
+                password: pass,
+                phone_number: mobile || null
+            })
+        });
+        const regData = await regRes.json().catch(() => ({}));
+        if (regRes.ok) {
+            if (regData.status === "SUCCESS" && regData.user) {
+                state.token = regData.token;
+                state.user = regData.user;
+                if (regData.user.wallet_balance !== undefined && regData.user.wallet_balance !== null) {
+                    state.walletBalance = Number(regData.user.wallet_balance);
+                    state.walletBalanceStatus = 'verified';
+                } else {
+                    state.walletBalance = null;
+                    state.walletBalanceStatus = 'unavailable';
+                }
+                if (regData.user.nexus_coins !== undefined && regData.user.nexus_coins !== null) {
+                    state.nexusCoins = Number(regData.user.nexus_coins);
+                    state.nexusCoinsStatus = 'verified';
+                } else {
+                    state.nexusCoins = null;
+                    state.nexusCoinsStatus = 'unavailable';
+                }
+                saveUserAuthSession(regData.user, regData.token, true, username);
+                enterArenaApp(true);
+                if (typeof playCyberSound === 'function') playCyberSound('success');
+                updateHeaderProfile();
+                loadTransactions();
+                showToast(`🎉 Registration Successful! Welcome ${username}!`, "success");
+                return;
+            }
+            if (regData.requires_verification || regData.status === "VERIFICATION_SENT") {
+                openAccountVerificationModal(email, "");
+                showToast("📬 " + (regData.message || "Account pending verification. Check OTP."), "info");
+                return;
+            }
+        } else {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            const regErrMsg = typeof regData.detail === "object" && regData.detail !== null ? (regData.detail.message || regData.detail.detail || "Registration failed.") : (regData.detail || "Registration failed. Please check your credentials.");
+            showToast("❌ " + regErrMsg, "error");
+            return;
+        }
+    } catch (apiErr) {
+        console.warn("[Register] Backend unreachable:", apiErr);
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Registration service unavailable. Please check your connection and try again.", "error");
+        return;
     }
-    registeredUsers.push({ ...newUser, password: pass });
-    localStorage.setItem("nexus_registered_gamers", JSON.stringify(registeredUsers));
-
-    state.user = newUser;
-    state.walletBalance = 500.00;
-    state.nexusCoins = 1000;
-    state.dailyStreak = 1;
-    state.referralCode = newUser.referral_code;
-
-    saveUserAuthSession(newUser, "registered_token_" + Date.now(), true, username, pass);
-    enterArenaApp(true);
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`🎉 Registration Successful! Welcome ${username} to Nexus Gaming Arena! +1000 Coins unlocked.`, "success");
 }
 
-function handleLandingForgot(e) {
+async function handleLandingForgot(e) {
     if (e && e.preventDefault) e.preventDefault();
     if (typeof playCyberSound === 'function') playCyberSound('click');
     const target = (document.getElementById("landing-forgot-target")?.value || "").trim();
@@ -1425,7 +1761,24 @@ function handleLandingForgot(e) {
         showToast("Please enter your registered email or mobile number", "error");
         return;
     }
-    showToast(`🔐 Verification OTP sent to ${target}. Enter code to reset password.`, "success");
+    try {
+        const res = await fetch("/api/auth/forgot-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ account_identifier: target })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.challenge_id) {
+            currentForgotChallengeId = data.challenge_id;
+            const forgotIdInput = document.getElementById("forgot-account-id");
+            if (forgotIdInput) forgotIdInput.value = target;
+            showToast(data.message || "If the account exists, a recovery code has been sent to your bound contact.", "success");
+        } else {
+            showToast(data.detail || "Unable to dispatch recovery code.", "error");
+        }
+    } catch (err) {
+        showToast("Network error contacting security service.", "error");
+    }
     switchLandingAuth('login');
 }
 
@@ -1508,11 +1861,11 @@ function updateHeaderProfile() {
         if (accountGuestCard) accountGuestCard.classList.add("hidden");
         if (drawerLinkAccountBtn) drawerLinkAccountBtn.classList.add("hidden");
 
-        if (headerWallet) headerWallet.innerText = "₹0";
-        if (drawerWallet) drawerWallet.innerText = "₹0";
-        if (modalWallet) modalWallet.innerText = "₹0";
-        if (coinEl) coinEl.innerText = "0";
-        if (drawerCoinEl) drawerCoinEl.innerText = "0";
+        if (headerWallet) headerWallet.innerText = "—";
+        if (drawerWallet) drawerWallet.innerText = "—";
+        if (modalWallet) modalWallet.innerText = "—";
+        if (coinEl) coinEl.innerText = "—";
+        if (drawerCoinEl) drawerCoinEl.innerText = "—";
         if (streakBadge) streakBadge.innerText = "Guest";
         if (refCodeEl) refCodeEl.innerText = "SIGN_IN_FIRST";
         if (avatarEl) avatarEl.src = "https://api.dicebear.com/7.x/bottts/svg?seed=nexus_player";
@@ -1560,8 +1913,8 @@ function updateHeaderProfile() {
         if (accPhone) accPhone.innerText = "Not Verified";
         if (accUid) accUid.innerText = "NX-GUEST";
         if (accRef) accRef.innerText = "SIGN_IN_FIRST";
-        if (accVaultBalance) accVaultBalance.innerText = "₹0";
-        if (accCoinBalance) accCoinBalance.innerText = "0";
+        if (accVaultBalance) accVaultBalance.innerText = "Login required";
+        if (accCoinBalance) accCoinBalance.innerText = "Login required";
 
         if (statusBadges) {
             statusBadges.innerHTML = `
@@ -1583,6 +1936,12 @@ function updateHeaderProfile() {
         if (adminBtn) adminBtn.style.display = "none";
         if (drawerAdminBtn) drawerAdminBtn.style.display = "none";
         if (drawerAdminSection) drawerAdminSection.style.display = "none";
+        const sidebarAdminEl = document.getElementById("sidebar-nav-admin");
+        if (sidebarAdminEl) sidebarAdminEl.style.display = "none";
+        const dockAdminEl = document.getElementById("bottom-dock-admin");
+        if (dockAdminEl) dockAdminEl.style.display = "none";
+        const mobileNavAdminEl = document.getElementById("mobile-nav-admin");
+        if (mobileNavAdminEl) mobileNavAdminEl.style.display = "none";
         document.querySelectorAll('.admin-only-banner').forEach(b => {
             b.classList.add('hidden');
             b.style.display = "none";
@@ -1626,6 +1985,32 @@ function updateHeaderProfile() {
             phonePill.innerText = "Unverified";
             phonePill.className = "px-2.5 py-0.5 rounded-full text-xs font-bold bg-gray-500/20 text-gray-400 border border-gray-500/40";
         }
+
+        // Unauthenticated neutral defaults for Player Dashboard
+        const completionEl = document.getElementById("account-profile-completion-pct");
+        const completionBar = document.getElementById("account-profile-completion-bar");
+        if (completionEl) completionEl.innerText = "0%";
+        if (completionBar) completionBar.style.width = "0%";
+
+        const statMatchesEl = document.getElementById("account-stat-matches");
+        const statWinsSubEl = document.getElementById("account-stat-matches-sub");
+        const statWinrateEl = document.getElementById("account-stat-winrate");
+        const statWinrateSubEl = document.getElementById("account-stat-winrate-sub");
+        const statTrophiesEl = document.getElementById("account-stat-trophies");
+        const statTrophiesSubEl = document.getElementById("account-stat-trophies-sub");
+        const statKdEl = document.getElementById("account-stat-kd");
+        const statKdSubEl = document.getElementById("account-stat-kd-sub");
+        const eloEl = document.getElementById("account-profile-elo");
+
+        if (statMatchesEl) statMatchesEl.innerText = '--';
+        if (statWinsSubEl) statWinsSubEl.innerText = 'No matches recorded';
+        if (statWinrateEl) statWinrateEl.innerText = '--%';
+        if (statWinrateSubEl) statWinrateSubEl.innerText = 'Awaiting matches';
+        if (statTrophiesEl) statTrophiesEl.innerText = '0';
+        if (statTrophiesSubEl) statTrophiesSubEl.innerText = 'No cups won';
+        if (statKdEl) statKdEl.innerText = '--';
+        if (statKdSubEl) statKdSubEl.innerText = 'Unranked ratio';
+        if (eloEl) eloEl.innerText = 'Unranked';
         return;
     }
 
@@ -1648,12 +2033,38 @@ function updateHeaderProfile() {
         if (drawerLinkAccountBtn) drawerLinkAccountBtn.classList.add("hidden");
     }
 
-    const formatted = `₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
-    if (headerWallet) headerWallet.innerText = formatted;
-    if (drawerWallet) drawerWallet.innerText = formatted;
-    if (modalWallet) modalWallet.innerText = formatted;
-    if (coinEl) coinEl.innerText = Number(state.nexusCoins).toLocaleString('en-IN');
-    if (drawerCoinEl) drawerCoinEl.innerText = Number(state.nexusCoins).toLocaleString('en-IN');
+    let formattedWallet = "Unavailable";
+    let formattedCoins = "Unavailable";
+
+    if (!state.user || state.walletBalanceStatus === 'unauthenticated') {
+        formattedWallet = "—";
+    } else if (state.walletBalanceStatus === 'loading') {
+        formattedWallet = "Syncing...";
+    } else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && state.walletBalance !== undefined && !isNaN(state.walletBalance)) {
+        formattedWallet = `₹${Math.round(Number(state.walletBalance)).toLocaleString('en-IN')}`;
+    } else if (state.walletBalanceStatus === 'unavailable') {
+        formattedWallet = "Unavailable";
+    } else {
+        formattedWallet = "Unavailable";
+    }
+
+    if (!state.user || state.nexusCoinsStatus === 'unauthenticated') {
+        formattedCoins = "—";
+    } else if (state.nexusCoinsStatus === 'loading') {
+        formattedCoins = "Syncing...";
+    } else if (state.nexusCoinsStatus === 'verified' && state.nexusCoins !== null && state.nexusCoins !== undefined && !isNaN(state.nexusCoins)) {
+        formattedCoins = Number(state.nexusCoins).toLocaleString('en-IN');
+    } else if (state.nexusCoinsStatus === 'unavailable') {
+        formattedCoins = "Unavailable";
+    } else {
+        formattedCoins = "Unavailable";
+    }
+
+    if (headerWallet) headerWallet.innerText = formattedWallet;
+    if (drawerWallet) drawerWallet.innerText = formattedWallet;
+    if (modalWallet) modalWallet.innerText = formattedWallet;
+    if (coinEl) coinEl.innerText = formattedCoins;
+    if (drawerCoinEl) drawerCoinEl.innerText = formattedCoins;
     if (streakBadge) streakBadge.innerText = isGuest ? "Guest Pass" : `Day ${state.dailyStreak}`;
     if (refCodeEl) refCodeEl.innerText = state.referralCode;
     if (avatarEl && state.user.avatar_url) safeSetImgSrc(avatarEl, state.user.avatar_url);
@@ -1682,6 +2093,12 @@ function updateHeaderProfile() {
         if (adminBtn) adminBtn.style.display = "none";
         if (drawerAdminBtn) drawerAdminBtn.style.display = "none";
         if (drawerAdminSection) drawerAdminSection.style.display = "none";
+        const sidebarAdminEl = document.getElementById("sidebar-nav-admin");
+        if (sidebarAdminEl) sidebarAdminEl.style.display = "none";
+        const dockAdminEl = document.getElementById("bottom-dock-admin");
+        if (dockAdminEl) dockAdminEl.style.display = "none";
+        const mobileNavAdminEl = document.getElementById("mobile-nav-admin");
+        if (mobileNavAdminEl) mobileNavAdminEl.style.display = "none";
         document.querySelectorAll('.admin-only-banner').forEach(b => {
             b.classList.add('hidden');
             b.style.display = "none";
@@ -1724,14 +2141,17 @@ function updateHeaderProfile() {
         if (adminBtn) adminBtn.style.display = isAdmin ? "flex" : "none";
         if (drawerAdminBtn) drawerAdminBtn.style.display = isAdmin ? "flex" : "none";
         if (drawerAdminSection) drawerAdminSection.style.display = isAdmin ? "block" : "none";
+        const sidebarAdminElAuth = document.getElementById("sidebar-nav-admin");
+        if (sidebarAdminElAuth) sidebarAdminElAuth.style.display = isMain ? "flex" : "none";
+        const dockAdminElAuth = document.getElementById("bottom-dock-admin");
+        if (dockAdminElAuth) dockAdminElAuth.style.display = isAdmin ? "flex" : "none";
+        const mobileNavAdminElAuth = document.getElementById("mobile-nav-admin");
+        if (mobileNavAdminElAuth) mobileNavAdminElAuth.style.display = isAdmin ? "flex" : "none";
+
+        // Keep admin section delegation banners suppressed from public gamer homepage
         document.querySelectorAll('.admin-only-banner').forEach(b => {
-            if (isAdmin) {
-                b.classList.remove('hidden');
-                b.style.display = "block";
-            } else {
-                b.classList.add('hidden');
-                b.style.display = "none";
-            }
+            b.classList.add('hidden');
+            b.style.display = "none";
         });
         const heroOrganizeCupBtn = document.getElementById("hero-organize-cup-btn");
         if (heroOrganizeCupBtn) {
@@ -1742,6 +2162,9 @@ function updateHeaderProfile() {
                 heroOrganizeCupBtn.classList.add("hidden");
                 heroOrganizeCupBtn.style.display = "none";
             }
+        }
+        if (typeof updateAdminNavVisibility === 'function') {
+            updateAdminNavVisibility();
         }
     }
 
@@ -1865,12 +2288,36 @@ function updateHeaderProfile() {
     if (accAvatar && state.user && state.user.avatar_url) safeSetImgSrc(accAvatar, state.user.avatar_url);
     if (accUser && state.user) safeSetText(accUser, state.user.username);
     if (accRole && state.user) safeSetText(accRole, isGuest ? 'GUEST PASS' : (displayRole || 'PRO GAMER'));
-    if (accEmail && state.user) accEmail.innerText = state.user.email || (isGuest ? 'Temporary Guest Account' : `${state.user.username.toLowerCase()}@nexusarena.gg`);
-    if (accPhone && state.user) accPhone.innerText = state.user.phone_number || (isGuest ? 'Not Linked' : '+91 98765 43210');
-    if (accUid && state.user) accUid.innerText = state.user.id || (isGuest ? `GST-${state.user.username.toUpperCase()}` : `NX-${(state.user.username.charCodeAt(0) * 123 + 4567).toString().padStart(6, '0')}-PRO`);
-    if (accRef && state.user) accRef.innerText = state.referralCode || 'NEXUS_CHAMP';
-    if (accVaultBalance) accVaultBalance.innerText = formatted;
-    if (accCoinBalance) accCoinBalance.innerText = Number(state.nexusCoins).toLocaleString('en-IN');
+    if (accEmail && state.user) accEmail.innerText = state.user.email || (isGuest ? 'Temporary Guest Account' : 'Not Connected');
+    if (accPhone && state.user) accPhone.innerText = state.user.phone_number || 'Not Linked';
+    if (accUid && state.user) accUid.innerText = state.user.id || (isGuest ? `GST-${state.user.username.toUpperCase()}` : 'NX-USER');
+    if (accRef && state.user) accRef.innerText = state.referralCode || 'NEXUS_PRO';
+    if (accVaultBalance) {
+        if (!state.user || state.walletBalanceStatus === 'unauthenticated') {
+            accVaultBalance.innerText = "Login required";
+        } else if (state.walletBalanceStatus === 'loading') {
+            accVaultBalance.innerText = "Syncing...";
+        } else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && state.walletBalance !== undefined && !isNaN(state.walletBalance)) {
+            accVaultBalance.innerText = `₹${Math.round(Number(state.walletBalance)).toLocaleString('en-IN')}`;
+        } else if (state.walletBalanceStatus === 'unavailable') {
+            accVaultBalance.innerText = "Unavailable";
+        } else {
+            accVaultBalance.innerText = "Unavailable";
+        }
+    }
+    if (accCoinBalance) {
+        if (!state.user || state.nexusCoinsStatus === 'unauthenticated') {
+            accCoinBalance.innerText = "Login required";
+        } else if (state.nexusCoinsStatus === 'loading') {
+            accCoinBalance.innerText = "Syncing...";
+        } else if (state.nexusCoinsStatus === 'verified' && state.nexusCoins !== null && state.nexusCoins !== undefined && !isNaN(state.nexusCoins)) {
+            accCoinBalance.innerText = Number(state.nexusCoins).toLocaleString('en-IN');
+        } else if (state.nexusCoinsStatus === 'unavailable') {
+            accCoinBalance.innerText = "Unavailable";
+        } else {
+            accCoinBalance.innerText = "Unavailable";
+        }
+    }
 
     // Synchronize Gamer Bio & Folio Profile HUD
     const bioTextEl = document.getElementById("account-profile-bio-text");
@@ -1880,35 +2327,99 @@ function updateHeaderProfile() {
     const bioRigEl = document.getElementById("account-profile-rig");
     const bioTagsEl = document.getElementById("account-profile-tags");
 
-    const userBio = (state.user && state.user.bio) ? state.user.bio : (isGuest ? "Browsing as guest gamer. Link your account to claim tournament prizes and customize your gamer folio!" : "Competitive tournament grinder. Dedicated to climbing leaderboards and securing championship cups across Nexus Gaming Arena!");
-    const userGame = (state.user && state.user.primary_game) ? state.user.primary_game : "Valorant / BGMI";
-    const userIgn = (state.user && state.user.in_game_name) ? state.user.in_game_name : (state.user ? state.user.username : "Guest");
-    const userUid = (state.user && state.user.character_uid) ? state.user.character_uid : "518920194";
-    const userClan = (state.user && state.user.clan_name) ? state.user.clan_name : "Nexus Elite Squadron";
-    const userRig = (state.user && state.user.gaming_rig) ? state.user.gaming_rig : "RTX 4080 • 240Hz Rig";
+    const userBio = (state.user && state.user.bio) ? state.user.bio : (isGuest ? "Browsing as guest gamer. Customize your esports folio in account settings!" : "Competitive tournament gamer.");
+    const userGame = (state.user && state.user.primary_game) ? state.user.primary_game : "Not Selected";
+    const userIgn = (state.user && state.user.in_game_name) ? state.user.in_game_name : (state.user ? state.user.username : "Gamer");
+    const userUid = (state.user && state.user.character_uid) ? state.user.character_uid : "";
+    const userClan = (state.user && state.user.clan_name) ? state.user.clan_name : "No Clan Joined";
+    const userRig = (state.user && state.user.gaming_rig) ? state.user.gaming_rig : "Not Specified";
 
     safeSetText(bioTextEl, userBio);
     safeSetText(bioGameEl, userGame);
-    safeSetText(bioIgnUidEl, `${userIgn} #${userUid.substring(0, 5)}`);
+    safeSetText(bioIgnUidEl, userUid ? `${userIgn} #${userUid.substring(0, 5)}` : userIgn);
     safeSetText(bioClanEl, userClan);
     safeSetText(bioRigEl, userRig);
 
-    if (bioTagsEl && state.user && state.user.gamer_tags) {
-        let tagsArr = Array.isArray(state.user.gamer_tags) ? state.user.gamer_tags : String(state.user.gamer_tags).split(',').map(t => t.trim()).filter(Boolean);
-        if (tagsArr.length > 0) {
-            bioTagsEl.innerHTML = tagsArr.map(t => `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">${escapeHtml(t.startsWith('#') ? t : '#' + t)}</span>`).join('');
+    if (bioTagsEl) {
+        if (state.user && state.user.gamer_tags) {
+            let tagsArr = Array.isArray(state.user.gamer_tags) ? state.user.gamer_tags : String(state.user.gamer_tags).split(',').map(t => t.trim()).filter(Boolean);
+            if (tagsArr.length > 0) {
+                bioTagsEl.innerHTML = tagsArr.map(t => `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">${escapeHtml(t.startsWith('#') ? t : '#' + t)}</span>`).join('');
+            } else {
+                bioTagsEl.innerHTML = '<span class="text-xs text-gray-500 font-mono italic">No custom gamer tags set</span>';
+            }
+        } else {
+            bioTagsEl.innerHTML = '<span class="text-xs text-gray-500 font-mono italic">No custom gamer tags set</span>';
         }
     }
 
-    // Toggle enterprise section delegation banners strictly for verified Admin and Co-Admin users
-    document.querySelectorAll('.admin-only-banner').forEach(b => {
-        if (isAdmin) {
-            b.classList.remove('hidden');
-            b.style.display = 'flex';
-        } else {
-            b.classList.add('hidden');
-            b.style.display = 'none';
+    // Synchronize dynamic profile completion score & progress bar strictly using server-provided verification flags
+    const completionEl = document.getElementById("account-profile-completion-pct");
+    const completionBar = document.getElementById("account-profile-completion-bar");
+    if (completionEl || completionBar) {
+        let score = 0;
+        if (state.user && !isGuest) {
+            score += 30; // Server account authenticated & active
+            if (state.user.avatar_url && !state.user.avatar_url.includes('seed=nexus_player')) score += 15;
+            if (state.user.bio && state.user.bio.trim().length > 10) score += 15;
+            // Strictly check server verification flag (do NOT infer verification from string presence)
+            if (state.user.phone_verified === true || state.user.phone_verified === 1) score += 20;
+            // Strictly check server 2FA enabled flag
+            if (state.user.two_factor_enabled === true || state.user.two_factor_enabled === 1) score += 20;
+        } else if (isGuest) {
+            score = 15; // Guest pass baseline
         }
+        score = Math.min(100, score);
+        if (completionEl) completionEl.innerText = `${score}%`;
+        if (completionBar) completionBar.style.width = `${score}%`;
+    }
+
+    // Synchronize Career Battle Stats from server API data or show neutral empty states
+    const statMatchesEl = document.getElementById("account-stat-matches");
+    const statWinsSubEl = document.getElementById("account-stat-matches-sub");
+    const statWinrateEl = document.getElementById("account-stat-winrate");
+    const statWinrateSubEl = document.getElementById("account-stat-winrate-sub");
+    const statTrophiesEl = document.getElementById("account-stat-trophies");
+    const statTrophiesSubEl = document.getElementById("account-stat-trophies-sub");
+    const statKdEl = document.getElementById("account-stat-kd");
+    const statKdSubEl = document.getElementById("account-stat-kd-sub");
+    const eloEl = document.getElementById("account-profile-elo");
+
+    if (state.user && typeof state.user.matches_played === 'number' && state.user.matches_played > 0) {
+        const matches = state.user.matches_played;
+        const wins = state.user.matches_won || 0;
+        const winrate = Math.round((wins / matches) * 100);
+        if (statMatchesEl) statMatchesEl.innerText = String(matches);
+        if (statWinsSubEl) statWinsSubEl.innerText = `${wins} Victories`;
+        if (statWinrateEl) statWinrateEl.innerText = `${winrate}%`;
+        if (statWinrateSubEl) statWinrateSubEl.innerText = 'Verified Record';
+        if (statTrophiesEl) statTrophiesEl.innerText = String(state.user.tournaments_won || 0);
+        if (statTrophiesSubEl) statTrophiesSubEl.innerText = 'Championship Cups';
+        if (statKdEl) statKdEl.innerText = state.user.kd_ratio ? String(state.user.kd_ratio) : '--';
+        if (statKdSubEl) statKdSubEl.innerText = 'KD Ratio';
+    } else {
+        if (statMatchesEl) statMatchesEl.innerText = '--';
+        if (statWinsSubEl) statWinsSubEl.innerText = 'No matches recorded';
+        if (statWinrateEl) statWinrateEl.innerText = '--%';
+        if (statWinrateSubEl) statWinrateSubEl.innerText = 'Awaiting matches';
+        if (statTrophiesEl) statTrophiesEl.innerText = String((state.user && state.user.tournaments_won) || 0);
+        if (statTrophiesSubEl) statTrophiesSubEl.innerText = 'No cups won';
+        if (statKdEl) statKdEl.innerText = '--';
+        if (statKdSubEl) statKdSubEl.innerText = 'Unranked ratio';
+    }
+
+    if (eloEl) {
+        if (state.user && typeof state.user.elo_rating === 'number' && state.user.elo_rating > 0) {
+            eloEl.innerText = String(state.user.elo_rating);
+        } else {
+            eloEl.innerText = 'Unranked';
+        }
+    }
+
+    // Admin section delegation banners kept hidden on public gamer homepage to avoid clutter
+    document.querySelectorAll('.admin-only-banner').forEach(b => {
+        b.classList.add('hidden');
+        b.style.display = 'none';
     });
 
     // Toggle hero tournament creation button strictly for Admin and Co-Admin users
@@ -2029,7 +2540,8 @@ function switchTab(tabId, pushHistory = true) {
         'quests': { sidebar: 'sidebar-nav-quests', drawer: 'drawer-nav-quests', mobile: 'mobile-nav-quests', dock: 'bottom-dock-quests' },
         'leaderboard': { sidebar: 'sidebar-nav-leaderboard', drawer: 'drawer-nav-leaderboard', mobile: 'mobile-nav-leaderboard', dock: 'bottom-dock-leaderboard' },
         'videos': { sidebar: 'sidebar-nav-videos', drawer: 'drawer-nav-videos', mobile: 'mobile-nav-videos', dock: 'bottom-dock-videos' },
-        'account': { sidebar: 'sidebar-nav-account', drawer: 'drawer-nav-account', mobile: 'mobile-nav-account', dock: 'bottom-dock-account' }
+        'account': { sidebar: 'sidebar-nav-account', drawer: 'drawer-nav-account', mobile: 'mobile-nav-account', dock: 'bottom-dock-account' },
+        'admin': { sidebar: 'sidebar-nav-admin', drawer: 'drawer-admin-btn', mobile: 'mobile-nav-admin', dock: 'bottom-dock-admin' }
     };
 
     document.querySelectorAll('.sidebar-nav-item').forEach(el => el.classList.remove('active'));
@@ -2038,8 +2550,9 @@ function switchTab(tabId, pushHistory = true) {
         el.classList.remove('ring-1', 'ring-cyan-400', 'bg-cyan-500/15');
     });
     document.querySelectorAll('.bottom-dock-btn').forEach(el => {
-        el.classList.remove('text-cyan-400', 'text-amber-400', 'text-purple-400', 'text-pink-400');
+        el.classList.remove('active', 'text-cyan-400', 'text-amber-400', 'text-purple-400', 'text-pink-400');
         el.classList.add('text-gray-400');
+        el.removeAttribute('aria-current');
     });
 
     if (tabDestMap[tabId]) {
@@ -2056,10 +2569,8 @@ function switchTab(tabId, pushHistory = true) {
         const dockTarget = document.getElementById(dest.dock);
         if (dockTarget) {
             dockTarget.classList.remove('text-gray-400');
-            if (tabId === 'quests') dockTarget.classList.add('text-amber-400');
-            else if (tabId === 'leaderboard') dockTarget.classList.add('text-purple-400');
-            else if (tabId === 'videos') dockTarget.classList.add('text-pink-400');
-            else dockTarget.classList.add('text-cyan-400');
+            dockTarget.classList.add('active', 'text-cyan-400');
+            dockTarget.setAttribute('aria-current', 'page');
         }
     }
 
@@ -2074,7 +2585,7 @@ function switchTab(tabId, pushHistory = true) {
         loadTransactions();
         loadActiveDeviceSessions();
     } else if (tabId === 'admin') {
-        switchAdminTab(currentAdminTab || 'tournaments');
+        switchAdminTab(currentAdminTab || 'overview');
     }
 
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2083,6 +2594,19 @@ function switchTab(tabId, pushHistory = true) {
 function scrollToTournaments() {
     playCyberSound('click');
     switchTab('tournaments');
+}
+
+// Android soft keyboard avoidance for mobile bottom navigation dock
+if (typeof window !== 'undefined' && window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => {
+        const dock = document.getElementById('mobile-bottom-dock');
+        if (!dock) return;
+        if (window.visualViewport.height < window.innerHeight * 0.75) {
+            dock.style.display = 'none';
+        } else {
+            dock.style.removeProperty('display');
+        }
+    });
 }
 
 function showToast(message, type = 'success') {
@@ -2153,8 +2677,21 @@ function renderTournaments(filter = 'all', searchQuery = '') {
     const filtered = state.tournaments.filter(t => {
         const gameId = (t.game_id || '').toLowerCase();
         const gameTitle = (t.game_title || '').toLowerCase();
-        const isMobile = gameId.includes('bgmi') || gameId.includes('freefire') || gameId.includes('codm') || gameTitle.includes('mobile');
-        const matchesFilter = filter === 'all' || (filter === 'mobile' && isMobile) || (filter === 'pc' && !isMobile);
+        const isMobile = gameId.includes('bgmi') || gameId.includes('freefire') || gameId.includes('codm') || gameId.includes('mlbb') || gameTitle.includes('mobile') || gameTitle.includes('bgmi') || gameTitle.includes('free fire') || gameTitle.includes('mobile legends');
+        let matchesFilter = true;
+        if (filter === 'mlbb') {
+            matchesFilter = gameId.includes('mlbb') || gameId.includes('mobile_legends') || gameTitle.includes('mobile legends') || gameTitle.includes('bang bang');
+        } else if (filter === 'bgmi') {
+            matchesFilter = gameId.includes('bgmi') || gameId.includes('pubg') || gameTitle.includes('bgmi') || gameTitle.includes('battlegrounds') || gameTitle.includes('pubg');
+        } else if (filter === 'freefire') {
+            matchesFilter = gameId.includes('freefire') || gameId.includes('free_fire') || gameTitle.includes('free fire');
+        } else if (filter === 'mobile') {
+            matchesFilter = isMobile;
+        } else if (filter === 'pc') {
+            matchesFilter = !isMobile;
+        } else {
+            matchesFilter = true;
+        }
         const matchesSearch = !searchQuery || (t.title || '').toLowerCase().includes(searchQuery.toLowerCase()) || gameTitle.includes(searchQuery.toLowerCase());
         return matchesFilter && matchesSearch;
     });
@@ -2281,11 +2818,12 @@ function renderTournaments(filter = 'all', searchQuery = '') {
 function filterTournaments(type) {
     playCyberSound('click');
     document.querySelectorAll('.filter-btn').forEach(btn => {
-        btn.className = 'filter-btn px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-cyber-card text-gray-400 border border-cyber-border whitespace-nowrap hover:text-white hover:border-cyan-500/40 transition-all';
+        btn.className = 'filter-btn px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-cyber-card text-gray-400 border border-cyber-border whitespace-nowrap hover:text-white hover:border-cyan-500/40 transition-all';
     });
     const target = document.getElementById('filter-' + type);
-    if (target) target.className = 'filter-btn px-5 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 whitespace-nowrap glow-cyan transition-all';
-    const query = document.getElementById('tournament-search').value;
+    if (target) target.className = 'filter-btn px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 whitespace-nowrap glow-cyan transition-all';
+    const searchInput = document.getElementById('tournament-search');
+    const query = searchInput ? searchInput.value : '';
     renderTournaments(type, query);
 }
 
@@ -2318,14 +2856,30 @@ function openRegisterModal(tId) {
 
         // Balance badges
         const cashBalEl = document.getElementById('reg-gw-cash-bal');
-        if (cashBalEl) cashBalEl.innerText = `₹${Math.round(state.walletBalance || 0).toLocaleString('en-IN')}`;
+        if (cashBalEl) {
+            if (state.walletBalanceStatus === 'loading') cashBalEl.innerText = 'Syncing...';
+            else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && !isNaN(state.walletBalance)) cashBalEl.innerText = `₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
+            else cashBalEl.innerText = 'Unavailable';
+        }
         const cashAvailEl = document.getElementById('reg-cash-available');
-        if (cashAvailEl) cashAvailEl.innerText = `Bal: ₹${Math.round(state.walletBalance || 0).toLocaleString('en-IN')}`;
+        if (cashAvailEl) {
+            if (state.walletBalanceStatus === 'loading') cashAvailEl.innerText = 'Bal: Syncing...';
+            else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && !isNaN(state.walletBalance)) cashAvailEl.innerText = `Bal: ₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
+            else cashAvailEl.innerText = 'Bal: Unavailable';
+        }
 
         const coinsBalEl = document.getElementById('reg-gw-coins-bal');
-        if (coinsBalEl) coinsBalEl.innerText = `${Number(state.nexusCoins || 0).toLocaleString('en-IN')} Coins`;
+        if (coinsBalEl) {
+            if (state.nexusCoinsStatus === 'loading') coinsBalEl.innerText = 'Syncing...';
+            else if (state.nexusCoinsStatus === 'verified' && state.nexusCoins !== null && !isNaN(state.nexusCoins)) coinsBalEl.innerText = `${Number(state.nexusCoins).toLocaleString('en-IN')} Coins`;
+            else coinsBalEl.innerText = 'Unavailable';
+        }
         const coinsAvailEl = document.getElementById('reg-coins-available');
-        if (coinsAvailEl) coinsAvailEl.innerText = `Bal: ${Number(state.nexusCoins || 0).toLocaleString('en-IN')} Coins`;
+        if (coinsAvailEl) {
+            if (state.nexusCoinsStatus === 'loading') coinsAvailEl.innerText = 'Bal: Syncing...';
+            else if (state.nexusCoinsStatus === 'verified' && state.nexusCoins !== null && !isNaN(state.nexusCoins)) coinsAvailEl.innerText = `Bal: ${Number(state.nexusCoins).toLocaleString('en-IN')} Coins`;
+            else coinsAvailEl.innerText = 'Bal: Unavailable';
+        }
         const coinCostEl = document.getElementById('reg-coins-cost');
         if (coinCostEl) coinCostEl.innerText = `${t.coin_entry_fee || 500} Nexus Coins`;
 
@@ -2337,8 +2891,12 @@ function openRegisterModal(tId) {
         const payeeName = payConfig.payee_name || "NexusGamingArena";
         syncPaymentConfigEverywhere(payConfig);
         if (qrImg) {
-            const upiPayload = `upi://pay?pa=${payee}&pn=${encodeURIComponent(payeeName)}&am=${numFee}&cu=INR&tn=${encodeURIComponent((t.title || 'Arena') + ' Entry Pass')}`;
-            qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(upiPayload)}`;
+            if (IS_PREVIEW_OR_UNKNOWN) {
+                qrImg.src = NEUTRAL_QR_DATA_URI;
+            } else {
+                const upiPayload = `upi://pay?pa=${payee}&pn=${encodeURIComponent(payeeName)}&am=${numFee}&cu=INR&tn=${encodeURIComponent((t.title || 'Arena') + ' Entry Pass')}`;
+                qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(upiPayload)}`;
+            }
         }
         const cryptoUsdEl = document.getElementById('reg-crypto-usd-amt');
         if (cryptoUsdEl) {
@@ -2665,7 +3223,7 @@ async function submitTournamentRegistration(e) {
         if (state.user) {
             const u = state.user.username;
             if (paymentType === 'COINS') {
-                state.nexusCoins = Math.max(0, (state.nexusCoins || 2450) - (state.activeTournament.coin_entry_fee || 500));
+                state.nexusCoins = Math.max(0, (state.nexusCoins ?? 0) - (state.activeTournament.coin_entry_fee || 500));
             } else if (paymentType === 'CASH') {
                 state.walletBalance = Math.max(0, state.walletBalance - fee);
             }
@@ -2758,7 +3316,7 @@ async function loadQuests() {
         if (res.ok) {
             const data = await res.json();
             state.quests = (data.quests && data.quests.length > 0) ? data.quests : [];
-            state.nexusCoins = data.nexus_coins || state.nexusCoins;
+            state.nexusCoins = data.nexus_coins ?? state.nexusCoins;
             state.dailyStreak = data.daily_streak || state.dailyStreak;
         } else {
             state.quests = [];
@@ -3405,36 +3963,68 @@ async function handleUploadClip(e) {
 // ==========================================
 
 async function loadTransactions() {
-    const isAdmin = isAdminUser();
-    let userTx = null;
+    state.transactionsStatus = 'loading';
+    state.transactionsSource = null;
 
-    if (state.token) {
-        try {
-            const headers = { "Authorization": `Bearer ${state.token}` };
-            const res = await fetch("/api/wallet/transactions", { headers });
-            if (res.ok) {
-                const data = await res.json();
-                if (Array.isArray(data) && data.length > 0) {
-                    userTx = data;
-                }
-            }
-        } catch (e) {}
+    const tbody = document.getElementById('transaction-tbody');
+    if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-cyan-400 font-mono text-xs"><i class="fa-solid fa-circle-notch fa-spin mr-2"></i>Loading transaction history...</td></tr>`;
     }
 
-    if (!userTx || userTx.length === 0) {
-        if (state.user) {
+    if (!state.token) {
+        state.transactions = [];
+        state.transactionsStatus = 'success';
+        state.transactionsSource = 'server';
+        renderTransactions();
+        return;
+    }
+
+    let fetchSucceeded = false;
+    let records = null;
+
+    try {
+        const headers = { "Authorization": `Bearer ${state.token}` };
+        const res = await fetch("/api/wallet/transactions", { headers });
+        if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data)) {
+                fetchSucceeded = true;
+                records = data;
+            }
+        }
+    } catch (e) {
+        console.warn("[Wallet] Failed to load transactions from server:", e);
+    }
+
+    if (fetchSucceeded) {
+        state.transactions = records;
+        state.transactionsStatus = 'success';
+        state.transactionsSource = 'server';
+        if (state.user && state.user.username) {
             try {
-                const cached = localStorage.getItem(`nexus_tx_${state.user.username.toLowerCase()}`);
-                if (cached) userTx = JSON.parse(cached);
-            } catch (e) {}
+                localStorage.setItem(`nexus_tx_${state.user.username.toLowerCase()}`, JSON.stringify(records));
+            } catch(e) {}
+        }
+    } else {
+        // Request failed: check if cached historical records exist
+        let cachedTx = null;
+        if (state.user && state.user.username) {
+            try {
+                const raw = localStorage.getItem(`nexus_tx_${state.user.username.toLowerCase()}`);
+                if (raw) cachedTx = JSON.parse(raw);
+            } catch(e) {}
+        }
+        if (Array.isArray(cachedTx) && cachedTx.length > 0) {
+            state.transactions = cachedTx;
+            state.transactionsStatus = 'cached';
+            state.transactionsSource = 'cache';
+        } else {
+            state.transactions = [];
+            state.transactionsStatus = 'error';
+            state.transactionsSource = null;
         }
     }
 
-    if (!userTx) {
-        userTx = [];
-    }
-
-    state.transactions = userTx;
     renderTransactions();
 }
 
@@ -3451,7 +4041,7 @@ function renderTransactions() {
 
     if (isAdmin) {
         if (titleEl) titleEl.innerText = "Enterprise Transaction Ledger";
-        if (descEl) descEl.innerText = "Cryptographic double-entry idempotency ledger with platform escrow audits.";
+        if (descEl) descEl.innerText = "Double-entry idempotency ledger with platform escrow audits.";
         if (thRef) thRef.innerText = "Transaction ID";
         if (thDesc) thDesc.innerText = "Type / Operations";
     } else {
@@ -3461,9 +4051,25 @@ function renderTransactions() {
         if (thDesc) thDesc.innerText = "Activity";
     }
 
-    if (!state.transactions || state.transactions.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-gray-400 text-xs font-rajdhani">No personal transactions recorded for this account.</td></tr>`;
+    if (state.transactionsStatus === 'loading') {
+        tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-cyan-400 font-mono text-xs"><i class="fa-solid fa-circle-notch fa-spin mr-2"></i>Loading transaction history...</td></tr>`;
         return;
+    }
+
+    if (state.transactionsStatus === 'error') {
+        tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-amber-400 text-xs font-rajdhani"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>Unable to load transaction history. Please check your connection and try again.</td></tr>`;
+        return;
+    }
+
+    if (state.transactionsStatus === 'success' && (!state.transactions || state.transactions.length === 0)) {
+        tbody.innerHTML = `<tr><td colspan="5" class="p-6 text-center text-gray-400 text-xs font-rajdhani">No transactions recorded for this account.</td></tr>`;
+        return;
+    }
+
+    if (state.transactionsStatus === 'cached') {
+        if (descEl) {
+            descEl.innerHTML = '<span class="text-amber-400"><i class="fa-solid fa-clock-rotate-left mr-1"></i>Displaying cached records (unverified with server).</span>';
+        }
     }
 
     state.transactions.forEach(tx => {
@@ -3472,12 +4078,17 @@ function renderTransactions() {
         const isCredit = tx.type === 'CREDIT';
         const formattedAmount = `${isCredit ? '+' : '-'}₹${Math.round(tx.amount).toLocaleString('en-IN')}`;
         const refId = (tx.idempotency_key || tx.id || 'REF-TX').substring(0, 18);
+        const isCached = state.transactionsSource === 'cache';
+
+        const badgeHtml = isCached
+            ? `<span class="px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40"><i class="fa-solid fa-clock-rotate-left mr-1 text-[9px]"></i>Unverified / Cached</span>`
+            : `<span class="px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-black bg-green-500/20 text-green-400 border border-green-500/40">Verified</span>`;
 
         row.innerHTML = `
             <td class="p-4 font-mono text-xs text-gray-400">${refId}</td>
             <td class="p-4 font-bold text-white text-xs sm:text-sm">${tx.description || tx.category}</td>
             <td class="p-4 font-mono font-black ${isCredit ? 'text-green-400' : 'text-gray-300'} text-xs sm:text-sm">${formattedAmount}</td>
-            <td class="p-4"><span class="px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-black bg-green-500/20 text-green-400 border border-green-500/40">Verified</span></td>
+            <td class="p-4">${badgeHtml}</td>
             <td class="p-4 text-right text-gray-400 text-[10px] sm:text-xs">${new Date(tx.created_at).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', year: 'numeric' })}</td>
         `;
         tbody.appendChild(row);
@@ -3549,9 +4160,8 @@ function populateGamerAccountInfo() {
     const consEl = document.getElementById('recharge-consumption');
     const vaultBalVal = document.getElementById('recharge-vault-balance-val');
 
-    const username = (state.user && state.user.username) ? state.user.username.toUpperCase() : "CYBER_NEXUS";
-    const gamerId = (state.user && state.user.id) ? `NX-${state.user.id.toString().padStart(6, '0')}` : "NX-88910578";
-    const currentBal = Math.round(state.walletBalance || 35000).toLocaleString('en-IN');
+    const username = (state.user && state.user.username) ? state.user.username.toUpperCase() : "GAMER";
+    const gamerId = (state.user && state.user.id) ? `NX-${state.user.id.toString().padStart(6, '0')}` : "NX-000000";
 
     if (nameEl) nameEl.innerText = username;
     if (noEl) noEl.innerText = gamerId;
@@ -3559,11 +4169,43 @@ function populateGamerAccountInfo() {
         meterEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> PRO ELITE &bull; ACTIVE';
     }
     if (addressEl) addressEl.innerText = "INDIA • MUMBAI AWS (AP-SOUTH-1)";
-    if (consEl) {
-        if (vaultBalVal) {
-            vaultBalVal.innerText = `₹ ${currentBal}`;
+
+    let balDisplay = "Unavailable";
+    let syncStatusText = "";
+    if (!state.user || state.walletBalanceStatus === 'unauthenticated') {
+        balDisplay = "Login required";
+        syncStatusText = "Please log in to view your verified wallet balance.";
+    } else if (state.walletBalanceStatus === 'loading') {
+        balDisplay = "Syncing...";
+        syncStatusText = "Synchronizing your wallet balance...";
+    } else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && !isNaN(state.walletBalance)) {
+        balDisplay = `₹ ${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
+        syncStatusText = "";
+    } else if (state.walletBalanceStatus === 'unavailable') {
+        balDisplay = "Unavailable";
+        syncStatusText = "Balance unavailable. We could not verify your balance with the server. Please try again.";
+    }
+
+    if (vaultBalVal) {
+        vaultBalVal.innerText = balDisplay;
+    } else if (consEl) {
+        consEl.innerHTML = `<i class="fa-solid fa-wallet text-xs"></i> ${balDisplay}`;
+    }
+
+    const syncEl = document.getElementById('wallet-balance-sync-status');
+    if (syncEl) {
+        if (syncStatusText) {
+            syncEl.classList.remove('hidden');
+            if (state.walletBalanceStatus === 'loading') {
+                syncEl.className = 'text-[11px] font-rajdhani text-cyan-400 pt-1 flex items-center gap-1.5 animate-pulse';
+                syncEl.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i> Synchronizing your wallet balance...';
+            } else {
+                syncEl.className = 'text-[11px] font-rajdhani text-amber-400 pt-1 flex items-center gap-1.5';
+                syncEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-[10px]"></i> Balance unavailable. We could not verify your balance with the server. Please try again.';
+            }
         } else {
-            consEl.innerHTML = `<i class="fa-solid fa-wallet text-xs"></i> ₹ ${currentBal}`;
+            syncEl.innerHTML = "";
+            syncEl.classList.add('hidden');
         }
     }
 }
@@ -3594,9 +4236,13 @@ function switchRechargeModalTab(tab) {
             viewCoins.style.display = 'block';
         }
         const vaultBalLabel = document.getElementById('coin-checkout-vault-bal-label');
-        if (vaultBalLabel) vaultBalLabel.innerText = `₹${Math.round(state.walletBalance || 35000).toLocaleString('en-IN')} Bal`;
         const vaultBalEl = document.getElementById('coin-vault-current-bal');
-        if (vaultBalEl) vaultBalEl.innerText = `₹${Math.round(state.walletBalance || 35000).toLocaleString('en-IN')}`;
+        let coinTabVaultBal = "Unavailable";
+        if (!state.user || state.walletBalanceStatus === 'unauthenticated') coinTabVaultBal = "Login required";
+        else if (state.walletBalanceStatus === 'loading') coinTabVaultBal = "Syncing...";
+        else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && !isNaN(state.walletBalance)) coinTabVaultBal = `₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
+        if (vaultBalLabel) vaultBalLabel.innerText = (!state.user || state.walletBalanceStatus === 'unauthenticated') ? "Login required" : `${coinTabVaultBal} Bal`;
+        if (vaultBalEl) vaultBalEl.innerText = coinTabVaultBal;
     } else if (tab === 'withdraw') {
         if (viewWithdraw) {
             viewWithdraw.classList.remove('hidden');
@@ -3814,30 +4460,8 @@ function initSwipeRechargeSlider() {
 }
 
 function proceedToSecurePayment() {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const ts = Date.now().toString().slice(-8);
-    const rnd = Math.floor(1000 + Math.random() * 9000);
-    currentBilldeskOrderId = `NX-${ts}${rnd}`;
-    
-    const billdeskOrderIdEl = document.getElementById('billdesk-order-id');
-    if (billdeskOrderIdEl) billdeskOrderIdEl.innerText = currentBilldeskOrderId;
-
-    const upiOrderIdEl = document.getElementById('upi-timer-order-id');
-    if (upiOrderIdEl) upiOrderIdEl.innerText = currentBilldeskOrderId;
-
-    // Synchronize selected amount labels across BillDesk view
-    updateGatewayAmountLabels(state.selectedTopup || 500);
-
-    const viewRecharge = document.getElementById('payment-view-recharge');
-    const viewGateway = document.getElementById('payment-view-gateway');
-    if (viewRecharge) {
-        viewRecharge.classList.add('hidden');
-        viewRecharge.style.display = 'none';
-    }
-    if (viewGateway) {
-        viewGateway.classList.remove('hidden');
-        viewGateway.style.display = 'block';
-    }
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary deposits and withdrawals are currently unavailable.", "warning");
 }
 
 function returnToRechargeAccount() {
@@ -3889,19 +4513,8 @@ function togglePaymentAccordion(method) {
 }
 
 function openUpiTimerModal(source) {
-    playCyberSound('click');
-    const viewGateway = document.getElementById('payment-view-gateway');
-    const viewTimer = document.getElementById('payment-view-upi-timer');
-    if (viewGateway) {
-        viewGateway.classList.add('hidden');
-        viewGateway.style.display = 'none';
-    }
-    if (viewTimer) {
-        viewTimer.classList.remove('hidden');
-        viewTimer.style.display = 'block';
-    }
-
-    startUpiCountdown(300); // 5 minutes countdown (05:00)
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Payment processing is temporarily unavailable.", "warning");
 }
 
 function startUpiCountdown(totalSeconds) {
@@ -3954,52 +4567,23 @@ function cancelUpiPayment() {
 }
 
 function launchSpecificUpiApp(appName) {
-    playCyberSound('click');
-    const amt = state.selectedTopup || 500;
-    
-    // Launch deep link if on mobile
-    launchUpiApp(appName, amt, 'Nexus Arena Vault Recharge');
-    
-    const appNames = {
-        'gpay': 'Google Pay',
-        'phonepe': 'PhonePe',
-        'paytm': 'Paytm',
-        'bhim': 'UPI'
-    };
-    const friendlyName = appNames[appName] || 'UPI';
-    showToast(`Waiting for confirmation from ${friendlyName}...`, 'info');
-
-    // Simulate approval and instant crediting
-    setTimeout(() => {
-        completePaymentSuccess(amt, `Vault Cash Recharge via ${friendlyName}`);
-    }, 3500);
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary deposits and withdrawals are currently unavailable.", "warning");
 }
 
 function processBilldeskCardDeposit() {
-    playCyberSound('click');
-    const amt = state.selectedTopup || 500;
-    showToast("Processing Card Payment via BillDesk 256-bit gateway...", "info");
-    setTimeout(() => {
-        completePaymentSuccess(amt, "BillDesk Debit/Credit Card Recharge");
-    }, 2000);
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary deposits and withdrawals are currently unavailable.", "warning");
 }
 
 function processBilldeskNetbankingDeposit(bank) {
-    playCyberSound('click');
-    const amt = state.selectedTopup || 500;
-    showToast(`Redirecting to ${bank} NetBanking Portal...`, "info");
-    setTimeout(() => {
-        completePaymentSuccess(amt, `${bank} NetBanking Recharge`);
-    }, 2000);
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary deposits and withdrawals are currently unavailable.", "warning");
 }
 
 function processBilldeskWalletDeposit(wallet) {
-    playCyberSound('click');
-    const amt = state.selectedTopup || 500;
-    showToast(`Authorizing ${wallet} Wallet...`, "info");
-    setTimeout(() => {
-        completePaymentSuccess(amt, `${wallet} Wallet Recharge`);
-    }, 2000);
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary deposits and withdrawals are currently unavailable.", "warning");
 }
 
 async function completePaymentSuccess(amt, desc) {
@@ -4064,11 +4648,12 @@ function onWalletCustomAmountChange(val) {
     onRechargeAmountInput(val);
 }
 function triggerUPIIntent(appName) {
-    launchSpecificUpiApp(appName);
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary deposits and withdrawals are currently unavailable.", "warning");
 }
 async function processDeposit() {
-    const amt = state.selectedTopup || 500;
-    completePaymentSuccess(amt, "Instant UPI Deposit");
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary deposits and withdrawals are currently unavailable.", "warning");
 }
 
 function selectCardAmount(amount) {
@@ -4285,7 +4870,12 @@ function selectCoinPayMethod(method) {
     if (vaultDetail) {
         vaultDetail.classList.toggle('hidden', method !== 'VAULT');
         const vaultBalEl = document.getElementById('coin-vault-current-bal');
-        if (vaultBalEl) vaultBalEl.innerText = `₹${Math.round(state.walletBalance || 50000).toLocaleString('en-IN')}`;
+        if (vaultBalEl) {
+            if (!state.user || state.walletBalanceStatus === 'unauthenticated') vaultBalEl.innerText = 'Login required';
+            else if (state.walletBalanceStatus === 'loading') vaultBalEl.innerText = 'Syncing...';
+            else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && !isNaN(state.walletBalance)) vaultBalEl.innerText = `₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
+            else vaultBalEl.innerText = 'Unavailable';
+        }
     }
 
     updateCoinSubmitButtonText();
@@ -4320,66 +4910,8 @@ function updateCoinSubmitButtonText() {
 }
 
 async function executeCoinCheckoutPurchase() {
-    const { packId, coins, amount, title } = currentCoinCheckoutPack;
-
-    // Check Vault cash balance if paying with Vault
-    if (currentCoinPayMethod === 'VAULT') {
-        const currentBal = state.walletBalance || 0;
-        if (currentBal < amount) {
-            playCyberSound('error');
-            showToast(`⚠️ Insufficient Vault Cash! Your balance is ₹${Math.round(currentBal).toLocaleString('en-IN')}. Please top up or pay via UPI/Card.`, 'error');
-            return;
-        }
-    }
-
-    try {
-        const idempotencyKey = "coin_buy_" + crypto.randomUUID();
-        const headers = { "Content-Type": "application/json" };
-        if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
-        const res = await fetch("/api/wallet/buy-coins", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-                package_id: packId,
-                coins: coins,
-                amount: amount,
-                payment_method: currentCoinPayMethod,
-                idempotency_key: idempotencyKey
-            })
-        });
-
-        if (res.ok) {
-            const data = await res.json();
-            if (data.new_coins !== undefined) {
-                state.nexusCoins = data.new_coins;
-            } else {
-                state.nexusCoins = (state.nexusCoins || 0) + coins;
-            }
-            if (data.new_balance !== undefined) {
-                state.walletBalance = data.new_balance;
-            } else if (currentCoinPayMethod === 'VAULT') {
-                state.walletBalance = Math.max(0, (state.walletBalance || 0) - amount);
-            }
-        } else {
-            const errData = await res.json().catch(() => ({}));
-            showToast(errData.detail || "Coin purchase failed on server.", "error");
-            return;
-        }
-    } catch (e) {
-        showToast("⚠️ Payment service unreachable. Transaction could not be completed.", "error");
-        return;
-    }
-
-    updateHeaderProfile();
-    const modalCoinsEl = document.getElementById("modal-coins-val");
-    if (modalCoinsEl) modalCoinsEl.innerText = Number(state.nexusCoins).toLocaleString('en-IN');
-
-    playCyberSound('success');
-    showToast(`🎉 Payment Confirmed! ${coins.toLocaleString('en-IN')} Nexus Coins credited via ${currentCoinPayMethod}.`, 'success');
-
-    closeModal('modal-wallet');
-    loadTransactions();
-    loadQuests();
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Coin package purchases via payment gateway are currently disabled.", "warning");
 }
 window.executeCoinCheckoutPurchase = executeCoinCheckoutPurchase;
 window.buyCoinPackage = executeCoinCheckoutPurchase;
@@ -4521,67 +5053,8 @@ async function processStripeTokenizedDeposit() {
 }
 
 async function processWithdrawal() {
-    playCyberSound('click');
-    const amountVal = parseFloat(document.getElementById("withdraw-amount")?.value || "0");
-    const destination = (document.getElementById("withdraw-destination")?.value || "").trim();
-    const code2fa = (document.getElementById("withdraw-2fa-code")?.value || "").trim();
-
-    if (isNaN(amountVal) || amountVal < 500) {
-        playCyberSound('error');
-        showToast("⚠️ Minimum withdrawal amount is ₹500 ($5.00)", "error");
-        return;
-    }
-    if (!destination || destination.length < 3) {
-        playCyberSound('error');
-        showToast("⚠️ Please enter a valid payout destination (UPI ID or Bank Details)", "error");
-        return;
-    }
-    if (!code2fa || code2fa.length !== 6) {
-        playCyberSound('error');
-        showToast("🔒 Phase 4 Mandate: Enter 6-digit Google Authenticator code to authorize payout", "error");
-        const cInput = document.getElementById("withdraw-2fa-code");
-        if (cInput) cInput.focus();
-        return;
-    }
-    if (state.walletBalance < amountVal) {
-        playCyberSound('error');
-        showToast(`⚠️ Insufficient balance! Available: ₹${state.walletBalance.toLocaleString('en-IN')}`, "error");
-        return;
-    }
-
-    const idempotencyKey = "wdr_" + (crypto.randomUUID ? crypto.randomUUID() : (Date.now() + "_" + Math.random().toString(36).substr(2, 9)));
-    const headers = { "Content-Type": "application/json" };
-    if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
-
-    try {
-        const res = await fetch("/api/wallet/withdraw", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-                amount: amountVal,
-                payout_method: "RAZORPAY_UPI",
-                payout_destination: destination,
-                two_factor_code: code2fa,
-                idempotency_key: idempotencyKey
-            })
-        });
-        const data = await res.json();
-        if (res.ok) {
-            state.walletBalance = data.new_balance;
-            updateHeaderProfile();
-            closeModal('modal-wallet');
-            playCyberSound('success');
-            showToast(`✅ Payout of ₹${amountVal.toLocaleString('en-IN')} approved and dispatched!`, 'success');
-            loadTransactions();
-            return;
-        } else {
-            showToast(data.detail || "Withdrawal authorization failed.", "error");
-            return;
-        }
-    } catch (e) {
-        playCyberSound('error');
-        showToast("⚠️ Banking gateway unreachable. Your withdrawal request was not processed.", "error");
-    }
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Monetary withdrawals are currently unavailable.", "warning");
 }
 
 // ==========================================
@@ -4621,6 +5094,36 @@ async function toggle2FAStatus(el) {
         showToast("Warning: 2FA deactivated.", "info");
     }
 }
+
+function clearSensitive2FAState() {
+    window._currentBackupCodes = null;
+    window._currentAdminTotpSecret = null;
+    window._latestGeneratedEmergencyCodes = null;
+    try {
+        // Purge any legacy stored recovery codes or secrets from localStorage
+        const stored = localStorage.getItem("nexus_admin_security_bindings");
+        if (stored) {
+            const data = JSON.parse(stored);
+            if (data.recovery_codes || data.emergency_codes || data.two_factor_secret) {
+                delete data.recovery_codes;
+                delete data.emergency_codes;
+                delete data.two_factor_secret;
+                localStorage.setItem("nexus_admin_security_bindings", JSON.stringify(data));
+            }
+        }
+        const secDisp = document.getElementById("2fa-secret-display");
+        if (secDisp) secDisp.textContent = "ENROLLMENT_REQUIRED";
+        const qrImg = document.getElementById("2fa-qr-image");
+        if (qrImg) qrImg.src = "";
+        const listEl = document.getElementById("2fa-recovery-keys-list");
+        if (listEl) listEl.innerHTML = "";
+        const verifyInp = document.getElementById("2fa-verify-input");
+        if (verifyInp) verifyInp.value = "";
+    } catch (e) {
+        console.warn("Error clearing sensitive 2FA state:", e);
+    }
+}
+window.clearSensitive2FAState = clearSensitive2FAState;
 
 function copyAllBackupCodes() {
     playCyberSound('click');
@@ -4756,8 +5259,8 @@ function openGatekeeperPortal() {
     openModal("modal-login");
 }
 
-function handleLogout() {
-    performAutoLogout("USER_LOGOUT", "Signed out. Returning to Nexus Gaming Gateway.");
+async function handleLogout() {
+    await performAutoLogout("USER_LOGOUT", "Signed out. Returning to Nexus Gaming Gateway.");
 }
 
 function handlePlayAsGuest() {
@@ -4774,7 +5277,7 @@ function handlePlayAsGuest() {
         role: "GUEST",
         is_guest: true,
         wallet_balance: 0.00,
-        nexus_coins: 100, // Starter Welcome Coins!
+        nexus_coins: 0,
         elo_rating: 1000,
         rank_tier: "BRONZE_RECRUIT",
         daily_streak: 1,
@@ -4785,7 +5288,7 @@ function handlePlayAsGuest() {
 
     state.user = guestUser;
     state.walletBalance = 0.00;
-    state.nexusCoins = 100;
+    state.nexusCoins = 0;
     state.dailyStreak = 1;
     state.referralCode = guestUser.referral_code;
 
@@ -4803,7 +5306,7 @@ function handlePlayAsGuest() {
     closeModal("modal-login");
     enterArenaApp();
     if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`⚡ Guest Pass Activated: Welcome ${guestUsername}! +100 Starter Welcome Coins credited.`, "success");
+    showToast(`⚡ Guest Pass Activated: Welcome ${guestUsername}!`, "success");
     switchTab('tournaments');
 }
 
@@ -4820,15 +5323,18 @@ function openLinkAccountModal() {
     openModal("modal-link-account");
 }
 
+let guestLinkChallengeId = null;
+
 async function handleLinkGuestAccount(e) {
     if (e && e.preventDefault) e.preventDefault();
-    playCyberSound('click');
+    if (typeof playCyberSound === 'function') playCyberSound('click');
 
     const gamerTag = (document.getElementById("link-gamer-tag")?.value || "").trim();
     const mobile = (document.getElementById("link-mobile")?.value || "").trim();
     const email = (document.getElementById("link-email")?.value || "").trim();
     const pass = (document.getElementById("link-password")?.value || "").trim();
     const confirmPass = (document.getElementById("link-confirm-password")?.value || "").trim();
+    let otpInput = document.getElementById("link-otp-code");
 
     if (!gamerTag || !email || !pass) {
         showToast("Please fill in all required fields.", "error");
@@ -4845,43 +5351,104 @@ async function handleLinkGuestAccount(e) {
         return;
     }
 
-    // Update current user
-    if (!state.user) {
-        state.user = {};
+    // Step 1: Request OTP from backend if not already sent
+    if (!guestLinkChallengeId || !otpInput || !otpInput.value.trim()) {
+        try {
+            showToast("Sending email verification code...", "info");
+            const sendRes = await fetch("/api/auth/link-guest/otp/send", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ email: email })
+            });
+            const sendData = await sendRes.json().catch(() => ({}));
+            if (!sendRes.ok) {
+                if (typeof playCyberSound === 'function') playCyberSound('error');
+                showToast(sendData.detail || "Failed to send email verification code.", "error");
+                return;
+            }
+            guestLinkChallengeId = sendData.challenge_id;
+            
+            // Inject OTP input dynamically if not present
+            if (!otpInput) {
+                const formEl = document.querySelector("#modal-link-account form");
+                if (formEl) {
+                    const otpGroup = document.createElement("div");
+                    otpGroup.id = "link-otp-group";
+                    otpGroup.className = "space-y-1 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30";
+                    otpGroup.innerHTML = `
+                        <label class="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                            <i class="fa-solid fa-envelope"></i> Enter Email Verification Code (Sent to ${email})
+                        </label>
+                        <input type="text" id="link-otp-code" maxlength="6" required placeholder="6-digit OTP" class="w-full bg-cyber-dark border border-amber-400 rounded-xl px-4 py-2.5 text-sm text-amber-300 font-mono tracking-widest text-center focus:outline-none">
+                    `;
+                    const submitBtn = formEl.querySelector("button[type='submit']");
+                    if (submitBtn) {
+                        formEl.insertBefore(otpGroup, submitBtn);
+                    }
+                }
+            }
+            if (typeof playCyberSound === 'function') playCyberSound('success');
+            showToast("Verification code dispatched to your email! Please enter it to complete linking.", "success");
+            const newOtpInput = document.getElementById("link-otp-code");
+            if (newOtpInput) newOtpInput.focus();
+            return;
+        } catch (err) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast("Network error contacting security service.", "error");
+            return;
+        }
     }
 
-    state.user.username = gamerTag;
-    state.user.email = email;
-    state.user.phone = mobile;
-    state.user.role = "PLAYER";
-    state.user.is_guest = false;
-    state.user.avatar_url = `https://api.dicebear.com/7.x/bottts/svg?seed=${gamerTag}`;
-    state.user.referral_code = `${gamerTag.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)}_PRO`;
+    const otpCode = (otpInput?.value || "").trim();
+    if (otpCode.length !== 6 || !/^\d+$/.test(otpCode)) {
+        showToast("Please enter a valid 6-digit verification code.", "error");
+        return;
+    }
 
-    // Save session
-    localStorage.setItem("nexus_user", JSON.stringify(state.user));
-    sessionStorage.setItem("nexus_active_session", "true");
-
+    // Step 2: Submit link request to server-authoritative backend
     try {
-        let registeredUsers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        registeredUsers = registeredUsers.filter(u => (u.username || '').toLowerCase() !== gamerTag.toLowerCase());
-        registeredUsers.push({
-            username: gamerTag,
-            phone: mobile,
-            email: email,
-            password: pass,
-            role: "PLAYER",
-            avatar_url: state.user.avatar_url,
-            wallet_balance: state.walletBalance || 0,
-            nexus_coins: state.nexusCoins || 500
+        const linkRes = await fetch("/api/auth/link-guest", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                new_username: gamerTag,
+                email: email,
+                password: pass,
+                phone_number: mobile || null,
+                otp_code: otpCode,
+                challenge_id: guestLinkChallengeId
+            })
         });
-        localStorage.setItem("nexus_registered_gamers", JSON.stringify(registeredUsers));
-    } catch (err) {}
+        const linkData = await linkRes.json().catch(() => ({}));
+        if (!linkRes.ok) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(linkData.detail || "Failed to link guest account.", "error");
+            return;
+        }
 
-    closeModal("modal-link-account");
-    updateHeaderProfile();
-    playCyberSound('success');
-    showToast(`🏆 Account Linked Successfully! Welcome permanent player ${gamerTag}! Your 500 Coins, match history, and rank are permanently secured.`, "success");
+        // Update local session state
+        if (!state.user) state.user = {};
+        state.user.username = gamerTag;
+        state.user.email = email;
+        state.user.phone = mobile;
+        state.user.role = "PLAYER";
+        state.user.is_guest = false;
+        state.user.avatar_url = `https://api.dicebear.com/7.x/bottts/svg?seed=${gamerTag}`;
+        localStorage.setItem("nexus_user", JSON.stringify(state.user));
+        sessionStorage.setItem("nexus_active_session", "true");
+
+        guestLinkChallengeId = null;
+        const otpGroup = document.getElementById("link-otp-group");
+        if (otpGroup) otpGroup.remove();
+
+        closeModal("modal-link-account");
+        updateHeaderProfile();
+        if (typeof playCyberSound === 'function') playCyberSound('success');
+        showToast(`🏆 Account Linked Successfully! Welcome permanent player ${gamerTag}! Your balance, rank, and tournament history are preserved.`, "success");
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("Network error linking guest account.", "error");
+    }
 }
 
 function togglePasswordVisibility(inputId, btn) {
@@ -5349,6 +5916,7 @@ function navigateToAccountSection(sectionKey) {
         let targetId = `section-${sectionKey}`;
         let targetEl = document.getElementById(targetId);
         if (!targetEl && sectionKey === 'profile') targetEl = document.getElementById('section-my-profile');
+        if (!targetEl && sectionKey === 'tournaments') targetEl = document.getElementById('section-my-tournaments');
         if (!targetEl && sectionKey === 'account') targetEl = document.getElementById('section-my-account');
         if (!targetEl && sectionKey === 'transactions') targetEl = document.getElementById('section-my-transactions');
         if (!targetEl && sectionKey === 'security') targetEl = document.getElementById('section-security');
@@ -5380,16 +5948,46 @@ function copyAccountReferralCode() {
 }
 window.copyAccountReferralCode = copyAccountReferralCode;
 
-function quickEditGamerProfile() {
+async function quickEditGamerProfile() {
     if (typeof playCyberSound === 'function') playCyberSound('click');
-    const currentName = state.user ? state.user.username : 'Guest Gamer';
-    const newTag = prompt("Enter your new Gamer Alias / Clan Tag:", currentName);
-    if (newTag && newTag.trim() && newTag.trim() !== currentName) {
-        if (state.user) {
-            state.user.username = newTag.trim();
-        }
+    const currentName = state.user ? (state.user.in_game_name || state.user.username) : 'Guest Gamer';
+    const newTag = prompt("Enter your new Gamer Alias / In-Game Name:", currentName);
+    if (!newTag || !newTag.trim() || newTag.trim() === currentName) return;
+
+    const trimmed = newTag.trim();
+
+    if (!state.token || state.user.is_guest) {
+        state.user.in_game_name = trimmed;
+        try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
         updateHeaderProfile();
-        showToast(`Gamer Tag updated to "${newTag.trim()}"!`, "success");
+        showToast(`Gamer Alias updated to "${trimmed}"!`, "success");
+        return;
+    }
+
+    try {
+        const res = await fetch("/api/users/profile/update", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + state.token
+            },
+            body: JSON.stringify({ in_game_name: trimmed })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+            if (data && data.user) {
+                state.user = { ...state.user, ...data.user };
+            } else {
+                state.user.in_game_name = trimmed;
+            }
+            try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
+            updateHeaderProfile();
+            showToast(`✓ Gamer alias updated to "${trimmed}"!`, "success");
+        } else {
+            showToast("❌ " + (data.detail || "Failed to update gamer alias."), "error");
+        }
+    } catch (err) {
+        showToast("❌ Network error updating gamer alias.", "error");
     }
 }
 window.quickEditGamerProfile = quickEditGamerProfile;
@@ -5533,6 +6131,14 @@ async function saveUserProfileAvatar() {
         showToast("Please choose or upload an avatar first.", "warning");
         return;
     }
+    const saveBtn = document.querySelector("#modal-set-avatar button[onclick='saveUserProfileAvatar()']");
+    if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Saving...';
+    }
+
+    const newAvatar = pendingSelectedAvatarUrl;
+
     if (!state.user) {
         state.user = {
             id: "GST-" + Math.floor(Math.random() * 90000 + 10000),
@@ -5541,59 +6147,60 @@ async function saveUserProfileAvatar() {
             is_guest: true
         };
     }
-    const newAvatar = pendingSelectedAvatarUrl;
-    state.user.avatar_url = newAvatar;
 
-    try {
-        localStorage.setItem("nexus_user", JSON.stringify(state.user));
-    } catch(e) {}
-
-    try {
-        let regGamers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        const idx = regGamers.findIndex(u => (u.username || '').toLowerCase() === (state.user.username || '').toLowerCase());
-        if (idx !== -1) {
-            regGamers[idx].avatar_url = newAvatar;
-            localStorage.setItem("nexus_registered_gamers", JSON.stringify(regGamers));
+    // For Guest users: save locally
+    if (!state.token || state.user.is_guest) {
+        state.user.avatar_url = newAvatar;
+        try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch(e) {}
+        updateHeaderProfile();
+        closeModal("modal-set-avatar");
+        if (typeof playCyberSound === 'function') playCyberSound('success');
+        showToast("✓ Guest profile picture updated!", "success");
+        if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk mr-1"></i> Save Profile Picture';
         }
-    } catch(e) {}
-
-    // Persist to SQLite backend database for authenticated users & admins
-    if (state.token && !state.user.is_guest) {
-        try {
-            const res = await fetch("/api/users/profile/update", {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": "Bearer " + state.token
-                },
-                body: JSON.stringify({ avatar_url: newAvatar })
-            });
-            if (res.ok) {
-                const data = await res.json();
-                if (data && data.user) {
-                    state.user = { ...state.user, ...data.user };
-                    try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
-                }
-            } else {
-                console.warn("[Avatar Sync] Backend update returned status:", res.status);
-            }
-        } catch (netErr) {
-            console.warn("[Avatar Sync] Backend update network notice:", netErr);
-        }
+        return;
     }
 
-    // Also sync to Firebase Realtime Database cloud sync (permanent persistence)
+    // Authenticated users: persist to backend before confirming
     try {
-        if (typeof firebase !== 'undefined' && firebase.database && state.user && state.user.id) {
-            firebase.database().ref("cloud_sync/users/" + state.user.id + "/avatar_url").set(newAvatar);
-            firebase.database().ref("users/" + state.user.id + "/avatar_url").set(newAvatar);
-        }
-    } catch(fbErr) {}
+        const res = await fetch("/api/users/profile/update", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + state.token
+            },
+            body: JSON.stringify({ avatar_url: newAvatar })
+        });
 
-    updateHeaderProfile();
-    closeModal("modal-set-avatar");
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast("✓ Profile picture updated and saved permanently!", "success");
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok) {
+            if (data && data.user) {
+                state.user = { ...state.user, ...data.user };
+            } else {
+                state.user.avatar_url = newAvatar;
+            }
+            try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
+
+            updateHeaderProfile();
+            closeModal("modal-set-avatar");
+            if (typeof playCyberSound === 'function') playCyberSound('success');
+            showToast("✓ Profile picture updated and saved permanently!", "success");
+        } else {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast("❌ " + (data.detail || "Failed to update profile picture on server."), "error");
+        }
+    } catch (netErr) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Network error saving profile picture. Please try again.", "error");
+    } finally {
+        if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk mr-1"></i> Save Profile Picture';
+        }
+    }
 }
 window.saveUserProfileAvatar = saveUserProfileAvatar;
 
@@ -5707,6 +6314,12 @@ async function handleSaveBioAndFolio(e) {
         }
     } catch(err) {}
 
+    const submitBtn = document.querySelector("#modal-edit-bio button[type='submit']");
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Saving...';
+    }
+
     // Persist to SQLite backend database for authenticated users & admins
     if (state.token && !state.user.is_guest) {
         try {
@@ -5726,39 +6339,44 @@ async function handleSaveBioAndFolio(e) {
                     gamer_tags: Array.isArray(state.user.gamer_tags) ? state.user.gamer_tags.join(" ") : state.user.gamer_tags
                 })
             });
+
+            const data = await res.json().catch(() => ({}));
+
             if (res.ok) {
-                const data = await res.json();
                 if (data && data.user) {
                     state.user = { ...state.user, ...data.user };
-                    try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
                 }
+                try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
+
+                updateHeaderProfile();
+                closeModal("modal-edit-bio");
+                if (typeof playCyberSound === 'function') playCyberSound('success');
+                showToast("✓ Bio & Esports Folio updated and saved permanently!", "success");
             } else {
-                console.warn("[Folio Sync] Backend update returned status:", res.status);
+                if (typeof playCyberSound === 'function') playCyberSound('error');
+                showToast("❌ " + (data.detail || "Failed to save bio & folio on server."), "error");
             }
         } catch (netErr) {
-            console.warn("[Folio Sync] Backend update network notice:", netErr);
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast("❌ Network error saving bio & folio. Please try again.", "error");
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = '<i class="fa-solid fa-floppy-disk mr-1"></i> Save Bio &amp; Folio';
+            }
+        }
+    } else {
+        // Guest mode
+        try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
+        updateHeaderProfile();
+        closeModal("modal-edit-bio");
+        if (typeof playCyberSound === 'function') playCyberSound('success');
+        showToast("✓ Bio & Esports Folio updated (Guest Mode)!", "success");
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<i class="fa-solid fa-floppy-disk mr-1"></i> Save Bio &amp; Folio';
         }
     }
-
-    // Also sync folio to Firebase Realtime Database cloud sync
-    try {
-        if (typeof firebase !== 'undefined' && firebase.database && state.user && state.user.id) {
-            firebase.database().ref("cloud_sync/users/" + state.user.id).update({
-                bio: state.user.bio,
-                primary_game: state.user.primary_game,
-                in_game_name: state.user.in_game_name,
-                character_uid: state.user.character_uid,
-                clan_name: state.user.clan_name,
-                gaming_rig: state.user.gaming_rig,
-                gamer_tags: state.user.gamer_tags
-            });
-        }
-    } catch(fbErr) {}
-
-    updateHeaderProfile();
-    closeModal("modal-edit-bio");
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast("✓ Bio & Esports Folio updated and saved permanently!", "success");
 }
 window.handleSaveBioAndFolio = handleSaveBioAndFolio;
 
@@ -5900,6 +6518,15 @@ async function handleLogin(e) {
     const p = (document.getElementById("login-password")?.value || "").trim();
     const c2fa = (document.getElementById("login-2fa-code")?.value || "").trim();
     const rememberMe = Boolean(document.getElementById("login-remember-me")?.checked);
+
+    if (window._pendingGoogleAuth && c2fa) {
+        const gSuccess = await handleGoogleAuthSuccess(window._pendingGoogleAuth, c2fa);
+        if (gSuccess) {
+            switchTab('tournaments');
+        }
+        return gSuccess;
+    }
+
     const success = await performUnifiedLogin(u, p, c2fa, rememberMe);
     if (success) {
         switchTab('tournaments');
@@ -6054,16 +6681,15 @@ function findRoleMetadata(roleKey) {
 function isMainAdminUser() {
     if (!state.user) return false;
     const role = (state.user.role || '').toUpperCase();
-    const u = (state.user.username || '').toLowerCase();
-    // Wolfy is the supreme Master Admin, or any account explicitly configured as SUPERADMIN / Master ADMIN
-    return u === 'wolfy' || role === 'SUPERADMIN' || (role === 'ADMIN' && u !== 'nexuscoadmin');
+    // Master Admin role check: strictly verified role claims 'ADMIN' or 'SUPERADMIN'
+    return role === 'ADMIN' || role === 'SUPERADMIN';
 }
 
 function isAdminUser() {
     if (!state.user) return false;
     const role = (state.user.role || '').toUpperCase();
-    const u = (state.user.username || '').toLowerCase();
-    if (role === 'ADMIN' || role === 'SUPERADMIN' || role === 'CO_ADMIN' || u === 'wolfy' || u === 'admin') return true;
+    // Administrator role check: verified role claims 'ADMIN', 'SUPERADMIN', or 'CO_ADMIN'
+    if (role === 'ADMIN' || role === 'SUPERADMIN' || role === 'CO_ADMIN') return true;
 
     // Check custom roles with can_access_admin
     const meta = findRoleMetadata(role);
@@ -6095,38 +6721,15 @@ function switchAuthTab(tab) {
 
 let generatedRegOTP = "";
 let isRegOTPVerified = false;
+let currentRegChallengeId = "";
 
 function generateDynamicSecureOTP() {
-    try {
-        const arr = new Uint32Array(1);
-        crypto.getRandomValues(arr);
-        return (100000 + (arr[0] % 900000)).toString();
-    } catch(e) {
-        return Math.floor(100000 + Math.random() * 900000).toString();
-    }
+    // Batch 1B-B: Client-side OTP generation removed; OTP is strictly server-authoritative.
+    return "";
 }
 
 function autoFillRegistrationOTP() {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    if (!generatedRegOTP) {
-        generatedRegOTP = generateDynamicSecureOTP();
-    }
-    const input = document.getElementById("reg-otp-code");
-    if (input) {
-        input.value = generatedRegOTP;
-        input.focus();
-    }
-    isRegOTPVerified = true;
-    const statusEl = document.getElementById("reg-otp-status");
-    if (statusEl) {
-        statusEl.innerHTML = `<span class="text-green-400 font-bold font-mono">✓ OTP verified for staging session.</span>`;
-    }
-    const verifyBtn = document.getElementById("btn-verify-reg-otp");
-    if (verifyBtn) {
-        verifyBtn.innerHTML = `<i class="fa-solid fa-circle-check"></i> Verified`;
-        verifyBtn.className = "px-3.5 py-2 rounded-xl bg-green-500 text-black text-xs font-black shadow";
-    }
-    showToast("⚡ Dynamic OTP auto-verified for session.", "success");
+    // Batch 1B-B: Client-side fake OTP auto-fill removed for server-authoritative security.
 }
 window.autoFillRegistrationOTP = autoFillRegistrationOTP;
 
@@ -6156,34 +6759,28 @@ async function sendRegistrationOTP() {
         });
         const d = await res.json().catch(() => ({}));
         if (res.ok) {
-            generatedRegOTP = d.demo_code || "";
             isRegOTPVerified = false;
+            if (d.challenge_id) {
+                currentRegChallengeId = d.challenge_id;
+            }
             if (statusEl) {
-                let msg = `📲 6-digit verification code dispatched to ${escapeHtml(contact)}.`;
-                if (d.demo_code) {
-                    msg += ` <span class="bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded border border-amber-500/40 cursor-pointer font-bold" onclick="autoFillRegistrationOTP('${d.demo_code}')">Demo OTP: ${d.demo_code} (Click to fill)</span>`;
-                    const inp = document.getElementById("reg-otp-code");
-                    if (inp) inp.value = d.demo_code;
-                }
-                statusEl.innerHTML = msg;
+                statusEl.innerHTML = `📲 6-digit verification code dispatched to ${escapeHtml(contact)}.`;
             }
             showToast(`📲 Security OTP dispatched to ${contact}!`, "success");
         } else {
-            generatedRegOTP = generateDynamicSecureOTP();
+            isRegOTPVerified = false;
+            const errMsg = d.detail || "Failed to dispatch verification code.";
             if (statusEl) {
-                statusEl.innerHTML = `<span class="text-amber-400 font-mono">📲 Sandbox OTP: <strong>${generatedRegOTP}</strong> (Click to auto-fill)</span>`;
-                const inp = document.getElementById("reg-otp-code");
-                if (inp) inp.value = generatedRegOTP;
+                statusEl.innerHTML = `<span class="text-red-400 font-mono">✗ ${escapeHtml(errMsg)}</span>`;
             }
-            showToast(`OTP dispatched: ${generatedRegOTP}`, "info");
+            showToast(errMsg, "error");
         }
     } catch (e) {
-        generatedRegOTP = generateDynamicSecureOTP();
+        isRegOTPVerified = false;
         if (statusEl) {
-            statusEl.innerHTML = `<span class="text-amber-400 font-mono">📲 Offline Sandbox OTP: <strong>${generatedRegOTP}</strong></span>`;
-            const inp = document.getElementById("reg-otp-code");
-            if (inp) inp.value = generatedRegOTP;
+            statusEl.innerHTML = `<span class="text-red-400 font-mono">✗ Network error dispatching verification code.</span>`;
         }
+        showToast("Network error dispatching verification code.", "error");
     } finally {
         if (btn) {
             btn.innerText = "Resend (30s)";
@@ -6204,25 +6801,31 @@ async function verifyRegistrationOTP() {
     const contact = email || mobile;
     const statusEl = document.getElementById("reg-otp-status");
     
-    if (!code || code.length < 4) {
+    if (!code || code.length !== 6) {
         showToast("Please enter the 6-digit verification code", "error");
         return;
     }
     
     let verified = false;
+    let errDetail = "";
     try {
+        const verifyPayload = { identifier: contact, code: code };
+        if (currentRegChallengeId) {
+            verifyPayload.challenge_id = currentRegChallengeId;
+        }
         const res = await fetch("/api/auth/otp/verify", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ identifier: contact, code })
+            body: JSON.stringify(verifyPayload)
         });
+        const data = await res.json().catch(() => ({}));
         if (res.ok) {
             verified = true;
+        } else {
+            errDetail = data.detail || "";
         }
-    } catch(e) {}
-    
-    if (!verified && generatedRegOTP && code === generatedRegOTP) {
-        verified = true;
+    } catch(e) {
+        errDetail = "Network error verifying OTP.";
     }
     
     if (verified) {
@@ -6240,10 +6843,11 @@ async function verifyRegistrationOTP() {
     } else {
         isRegOTPVerified = false;
         if (typeof playCyberSound === 'function') playCyberSound('error');
+        const displayErr = errDetail || "Invalid or expired OTP code.";
         if (statusEl) {
-            statusEl.innerHTML = `<span class="text-red-400 font-mono">✗ Invalid or expired OTP code.</span>`;
+            statusEl.innerHTML = `<span class="text-red-400 font-mono">✗ ${escapeHtml(displayErr)}</span>`;
         }
-        showToast("Invalid OTP code. Please enter the code sent to your contact.", "error");
+        showToast(displayErr, "error");
     }
 }
 
@@ -6483,78 +7087,52 @@ async function handleRegisterWithOTP(e) {
                 if (regData.status === "SUCCESS" && regData.user) {
                     state.token = regData.token;
                     state.user = regData.user;
-                    state.walletBalance = regData.user.wallet_balance !== undefined ? regData.user.wallet_balance : 100.00;
-                    state.nexusCoins = regData.user.nexus_coins || 100;
+                    if (regData.user.wallet_balance !== undefined && regData.user.wallet_balance !== null) {
+                        state.walletBalance = Number(regData.user.wallet_balance);
+                        state.walletBalanceStatus = 'verified';
+                    } else {
+                        state.walletBalance = null;
+                        state.walletBalanceStatus = 'unavailable';
+                    }
+                    if (regData.user.nexus_coins !== undefined && regData.user.nexus_coins !== null) {
+                        state.nexusCoins = Number(regData.user.nexus_coins);
+                        state.nexusCoinsStatus = 'verified';
+                    } else {
+                        state.nexusCoins = null;
+                        state.nexusCoinsStatus = 'unavailable';
+                    }
                     saveUserAuthSession(regData.user, regData.token, true, username);
                     enterArenaApp(true);
                     closeModal("modal-login");
                     if (typeof playCyberSound === 'function') playCyberSound('success');
                     updateHeaderProfile();
                     loadTransactions();
-                    showToast(`🎉 Registration Successful! Welcome ${username} (+100 Coins)!`, "success");
+                    showToast(`🎉 Registration Successful! Welcome ${username}!`, "success");
                     switchTab('tournaments');
                     return;
                 }
                 if (regData.requires_verification || regData.status === "VERIFICATION_SENT") {
-                    openAccountVerificationModal(email, regData.demo_otp || "");
+                    openAccountVerificationModal(email, "", regData.challenge_id || "");
                     showToast("📬 " + regData.message, "info");
                     return;
                 }
             } else {
                 if (typeof playCyberSound === 'function') playCyberSound('error');
-                showToast("❌ " + (regData.detail || "Registration failed. Please check your credentials."), "error");
+                const regErrMsg = typeof regData.detail === "object" && regData.detail !== null ? (regData.detail.message || regData.detail.detail || "Registration failed.") : (regData.detail || "Registration failed. Please check your credentials.");
+            showToast("❌ " + regErrMsg, "error");
                 return;
             }
         }
     } catch (apiErr) {
-        // Fallback for static CDN mode
+        console.warn("[Register] Backend unreachable:", apiErr);
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Registration service unavailable. Please check your connection and try again.", "error");
+        return;
     }
 
-    const hashedPass = await hashPassword(pass);
-    state.user = {
-        id: "usr_" + Date.now(),
-        username: username,
-        phone: mobile,
-        email: email,
-        role: "PLAYER",
-        avatar_url: `https://api.dicebear.com/7.x/bottts/svg?seed=${username}`,
-        phone_verified: true,
-        two_factor_enabled: false,
-        discord_tag: `${username}#0001`,
-        steam_id: "765611980" + Math.floor(10000000 + Math.random() * 90000000),
-        nexus_coins: 100,
-        daily_streak: 1,
-        referral_code: `${username.toUpperCase().substring(0, 6)}_WIN`
-    };
-    state.walletBalance = 0.00;
-    state.nexusCoins = 100;
-    state.dailyStreak = 1;
-    state.referralCode = state.user.referral_code;
-    state.token = "registered_token_" + Date.now();
-
-    saveUserAuthSession(state.user, state.token, true, username);
-    enterArenaApp(true);
-
-    try {
-        let registeredUsers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        registeredUsers = registeredUsers.filter(u => u.username.toLowerCase() !== username.toLowerCase());
-        registeredUsers.push({
-            id: state.user.id,
-            username: username,
-            phone: mobile,
-            email: email,
-            password_hash: hashedPass,
-            password: pass,
-            role: "PLAYER",
-            avatar_url: state.user.avatar_url,
-            wallet_balance: state.walletBalance,
-            nexus_coins: state.nexusCoins,
-            created_at: new Date().toISOString()
-        });
-        localStorage.setItem("nexus_registered_gamers", JSON.stringify(registeredUsers));
-    } catch (e) {}
-
-    if (typeof playCyberSound === 'function') playCyberSound('success');
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("❌ Registration failed. Please check your details and try again.", "error");
+    return;
     const lm = document.getElementById("modal-login");
     if (lm) {
         delete lm.dataset.gatekeeper;
@@ -6563,13 +7141,15 @@ async function handleRegisterWithOTP(e) {
     }
     closeModal("modal-login");
     updateHeaderProfile();
-    showToast(`🎉 Registration Successful! Welcome ${username} (+100 Nexus Coins)!`, "success");
+    showToast(`🎉 Registration Successful! Welcome ${username}!`, "success");
     switchTab('tournaments');
 }
 
 let currentActivationEmail = "";
-function openAccountVerificationModal(email, demoOtp = "") {
+let currentActivationChallengeId = "";
+function openAccountVerificationModal(email, demoOtp = "", challengeId = "") {
     currentActivationEmail = email || "";
+    currentActivationChallengeId = challengeId || "";
     const modal = document.getElementById("modal-account-activation");
     const emailEl = document.getElementById("activation-modal-email");
     const demoBadge = document.getElementById("activation-demo-badge");
@@ -6577,12 +7157,10 @@ function openAccountVerificationModal(email, demoOtp = "") {
     const otpInput = document.getElementById("activation-otp-input");
 
     if (emailEl) emailEl.textContent = `Enter the 6-digit code sent to ${email || 'your email'} to activate your account.`;
-    if (otpInput) otpInput.value = demoOtp || "";
+    if (otpInput) otpInput.value = "";
 
-    if (demoOtp && demoBadge && demoCodeEl) {
-        demoBadge.classList.remove("hidden");
-        demoCodeEl.textContent = demoOtp;
-    } else if (demoBadge) {
+    // Batch 1B-B: Ensure staging demo badge is always hidden in all environments
+    if (demoBadge) {
         demoBadge.classList.add("hidden");
     }
 
@@ -6590,12 +7168,7 @@ function openAccountVerificationModal(email, demoOtp = "") {
 }
 
 function autoFillActivationOTP() {
-    const code = document.getElementById("activation-demo-code")?.textContent || "";
-    const input = document.getElementById("activation-otp-input");
-    if (input && code) {
-        input.value = code;
-        input.focus();
-    }
+    // Batch 1B-B: Client-side auto-fill removed for server-authoritative security.
 }
 
 async function submitAccountActivation() {
@@ -6607,20 +7180,36 @@ async function submitAccountActivation() {
     }
 
     try {
+        const activationPayload = {
+            identifier: currentActivationEmail,
+            code: code
+        };
+        if (currentActivationChallengeId) {
+            activationPayload.challenge_id = currentActivationChallengeId;
+        }
         const res = await fetch("/api/auth/verify-account", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                identifier: currentActivationEmail,
-                code: code
-            })
+            body: JSON.stringify(activationPayload)
         });
         const data = await res.json();
         if (res.ok && data.user) {
             state.token = data.token;
             state.user = data.user;
-            state.walletBalance = data.user.wallet_balance !== undefined ? data.user.wallet_balance : 100.00;
-            state.nexusCoins = data.user.nexus_coins || 100;
+            if (data.user.wallet_balance !== undefined && data.user.wallet_balance !== null) {
+                state.walletBalance = Number(data.user.wallet_balance);
+                state.walletBalanceStatus = 'verified';
+            } else {
+                state.walletBalance = null;
+                state.walletBalanceStatus = 'unavailable';
+            }
+            if (data.user.nexus_coins !== undefined && data.user.nexus_coins !== null) {
+                state.nexusCoins = Number(data.user.nexus_coins);
+                state.nexusCoinsStatus = 'verified';
+            } else {
+                state.nexusCoins = null;
+                state.nexusCoinsStatus = 'unavailable';
+            }
             saveUserAuthSession(data.user, data.token, true, data.user.username);
             closeModal("modal-account-activation");
             closeModal("modal-login");
@@ -6663,10 +7252,8 @@ async function resendAccountActivationOTP() {
             const demoBadge = document.getElementById("activation-demo-badge");
             const demoCodeEl = document.getElementById("activation-demo-code");
             const otpInput = document.getElementById("activation-otp-input");
-            if (data.demo_code && demoBadge && demoCodeEl) {
-                demoBadge.classList.remove("hidden");
-                demoCodeEl.textContent = data.demo_code;
-                if (otpInput) otpInput.value = data.demo_code;
+            if (demoBadge) {
+                demoBadge.classList.add("hidden");
             }
         } else {
             showToast(data.detail || "Failed to resend code.", "error");
@@ -6685,31 +7272,44 @@ async function resendAccountActivationOTP() {
 }
 window.resendAccountActivationOTP = resendAccountActivationOTP;
 
-const MASTER_ADMIN_EMERGENCY_KEYS = [
-    "NEXUS-SEC-7942-8812",
-    "NEXUS-SEC-9921-3401",
-    "NEXUS-SEC-4819-2041",
-    "NEXUS-SEC-6391-7729",
-    "NEXUS-SEC-1104-5823"
-];
+const MASTER_ADMIN_EMERGENCY_KEYS = [];
 
 function getAdminSecurityBindings() {
     try {
         const stored = localStorage.getItem("nexus_admin_security_bindings");
-        if (stored) return JSON.parse(stored);
+        if (stored) {
+            const data = JSON.parse(stored);
+            // SECURITY: Never return or expose recovery_codes, emergency_codes, or TOTP secrets from localStorage
+            let mutated = false;
+            if ("recovery_codes" in data) { delete data.recovery_codes; mutated = true; }
+            if ("emergency_codes" in data) { delete data.emergency_codes; mutated = true; }
+            if ("two_factor_secret" in data) { delete data.two_factor_secret; mutated = true; }
+            if (mutated) {
+                try { localStorage.setItem("nexus_admin_security_bindings", JSON.stringify(data)); } catch (e) {}
+            }
+            data.bound_email = data.bound_email || "";
+            data.bound_phone = data.bound_phone || "";
+            data.two_factor_enabled = !!data.two_factor_enabled;
+            data.qr_code = data.qr_code || "";
+            return data;
+        }
     } catch (e) {}
     return {
-        bound_email: "admin@nexusgamingarena.online",
-        bound_phone: "+91 9876543210",
-        two_factor_secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
-        two_factor_enabled: true,
-        recovery_codes: MASTER_ADMIN_EMERGENCY_KEYS
+        bound_email: "",
+        bound_phone: "",
+        two_factor_enabled: false
     };
 }
 
 function saveAdminSecurityBindings(data) {
+    if (!data || typeof data !== 'object') return;
     try {
-        localStorage.setItem("nexus_admin_security_bindings", JSON.stringify(data));
+        // SECURITY: Never persist recovery_codes, emergency_codes, or two_factor_secret in localStorage
+        const sanitized = { ...data };
+        delete sanitized.recovery_codes;
+        delete sanitized.emergency_codes;
+        delete sanitized.two_factor_secret;
+        localStorage.setItem("nexus_admin_security_bindings", JSON.stringify(sanitized));
     } catch (e) {}
 }
 
@@ -6717,14 +7317,9 @@ function isMainAdminAccount(accountStr) {
     if (!accountStr) return false;
     const a = accountStr.trim().toLowerCase();
     const bindings = getAdminSecurityBindings();
-    if (a === "wolfy" || a === "admin" || a === bindings.bound_email.toLowerCase() || a === bindings.bound_phone.toLowerCase() || a === "+91 9876543210" || a === "wolfy@gaming.com" || a === "wolfy@nexusarena.gg") {
+    if ((bindings.bound_email && a === bindings.bound_email.toLowerCase()) || (bindings.bound_phone && a === bindings.bound_phone.toLowerCase())) {
         return true;
     }
-    try {
-        const reg = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        const found = reg.find(u => (u.username && u.username.toLowerCase() === a) || (u.email && u.email.toLowerCase() === a) || (u.phone && u.phone === a));
-        if (found && (found.role === "ADMIN" || found.role === "SUPERADMIN")) return true;
-    } catch (e) {}
     return false;
 }
 
@@ -6749,37 +7344,49 @@ function checkForgotAccountType() {
 
 function copy2FASecretKey() {
     playCyberSound('click');
-    const secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
-    navigator.clipboard.writeText(secret).then(() => {
-        showToast("✓ Google Authenticator Secret Key copied: " + secret, "success");
+    const secDisp = document.getElementById("2fa-secret-display");
+    const secret = (secDisp ? secDisp.textContent : "") || window._currentAdminTotpSecret || "";
+    if (!secret || secret.trim() === "" || secret.trim() === "ENROLLMENT_REQUIRED" || secret.includes("VAULTED") || secret.trim() === "undefined") {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("No raw secret key available in memory. Please use Google Authenticator sync.", "info");
+        return;
+    }
+    const cleanSecret = secret.trim();
+    navigator.clipboard.writeText(cleanSecret).then(() => {
+        showToast("✓ Google Authenticator Secret Key copied: " + cleanSecret, "success");
     }).catch(() => {
-        showToast("Secret Key: " + secret, "info");
+        showToast("Secret Key: " + cleanSecret, "info");
     });
 }
 
 function downloadRecoveryKeys() {
     playCyberSound('click');
+    const codes = window._latestGeneratedEmergencyCodes;
+    if (!codes || !Array.isArray(codes) || codes.length === 0) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("No active emergency keys in memory. Keys are only downloadable immediately upon generation for safety.", "warning");
+        return;
+    }
+
     const bindings = getAdminSecurityBindings();
+    const keyLines = codes.map((code, idx) => `${idx + 1}. ${code}`).join('\n');
     const content = `=====================================================
 NEXUS ARENA - MASTER ADMIN EMERGENCY RECOVERY KEYS
 =====================================================
 Account: ${state.user ? state.user.username : 'Administrator'} (Master Executive Overseer)
-Bound Phone: ${bindings.bound_phone}
-Bound Email: ${bindings.bound_email}
+Bound Phone: ${bindings.bound_phone || 'N/A'}
+Bound Email: ${bindings.bound_email || 'N/A'}
 Authenticator App: Google Authenticator / Authy / Microsoft Authenticator
 Generated: ${new Date().toUTCString()}
 -----------------------------------------------------
 EMERGENCY MASTER RECOVERY KEYS (ONE-TIME USE EACH):
-1. ${bindings.recovery_codes[0] || 'NEXUS-SEC-7942-8812'}
-2. ${bindings.recovery_codes[1] || 'NEXUS-SEC-9921-3401'}
-3. ${bindings.recovery_codes[2] || 'NEXUS-SEC-4819-2041'}
-4. ${bindings.recovery_codes[3] || 'NEXUS-SEC-6391-7729'}
-5. ${bindings.recovery_codes[4] || 'NEXUS-SEC-1104-5823'}
+${keyLines}
 -----------------------------------------------------
 INSTRUCTIONS:
 In case you lose your phone or Google Authenticator app,
 enter any of these Master Recovery Keys in the Forgot Password
 recovery screen to reset your password and restore access.
+Each key can only be used once.
 =====================================================`;
 
     const blob = new Blob([content], { type: "text/plain" });
@@ -6794,9 +7401,9 @@ recovery screen to reset your password and restore access.
     showToast("✓ Emergency Recovery Keys downloaded safely!", "success");
 }
 
-let generatedForgotOTP = "";
+let currentForgotChallengeId = null;
 
-function sendForgotPasswordOTP() {
+async function sendForgotPasswordOTP() {
     if (typeof playCyberSound === 'function') playCyberSound('click');
     const account = (document.getElementById("forgot-account-id")?.value || "").trim();
     if (!account) {
@@ -6807,13 +7414,25 @@ function sendForgotPasswordOTP() {
 
     checkForgotAccountType();
     const isMain = isMainAdminAccount(account);
-    generatedForgotOTP = generateDynamicSecureOTP();
 
-    if (isMain) {
-        const bindings = getAdminSecurityBindings();
-        showToast(`👑 Main Admin Security Challenge Dispatched! SMS sent to bound contact. Verification Code: ${generatedForgotOTP}`, "success");
-    } else {
-        showToast(`🔑 Password recovery OTP dispatched to ${account}! Verification Code: ${generatedForgotOTP}`, "success");
+    try {
+        const res = await fetch("/api/auth/forgot-password", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ account_identifier: account })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.challenge_id) {
+            currentForgotChallengeId = data.challenge_id;
+            if (typeof playCyberSound === 'function') playCyberSound('success');
+            showToast(data.message || "If the account exists, a recovery code has been sent to your bound contact.", "success");
+        } else {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(data.detail || "Unable to dispatch recovery code. Please try again later.", "error");
+        }
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("Network error contacting security service.", "error");
     }
 }
 
@@ -6831,9 +7450,14 @@ async function handleResetPassword(e) {
         showToast("Please enter your account username, mobile, or email", "error");
         return;
     }
-    if (!otp || !generatedForgotOTP || otp !== generatedForgotOTP) {
+    if (!otp || otp.length !== 6 || !/^\d+$/.test(otp)) {
         if (typeof playCyberSound === 'function') playCyberSound('error');
         showToast("Invalid Recovery Code. Please enter the 6-digit OTP sent to your contact.", "error");
+        return;
+    }
+    if (!currentForgotChallengeId) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("Please request a verification code first.", "error");
         return;
     }
 
@@ -6852,13 +7476,15 @@ async function handleResetPassword(e) {
             return;
         }
 
-        // Validate Authenticator code:
-        const isEmergencyKey = bindings.recovery_codes.some(k => k.toUpperCase() === authCode) || MASTER_ADMIN_EMERGENCY_KEYS.includes(authCode);
+        // Validate Authenticator code format:
+        // Accept either a 6-digit rolling TOTP code or a single-use recovery key format (e.g. ABCD-1234-EF56 or alphanumeric key >= 8 chars)
         const isRollingCodeValid = (authCode.length === 6 && /^\d+$/.test(authCode));
+        const isRecoveryCodeFormat = /^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(authCode) ||
+                                     (authCode.length >= 8 && /^[A-Z0-9-]+$/.test(authCode));
 
-        if (!isEmergencyKey && !isRollingCodeValid) {
+        if (!isRollingCodeValid && !isRecoveryCodeFormat) {
             if (typeof playCyberSound === 'function') playCyberSound('error');
-            showToast("⛔ Access Denied: Invalid Google Authenticator code or Master Recovery Key. Main Admin account locked.", "error");
+            showToast("⛔ Access Denied: Please enter a valid 6-digit Authenticator code or Emergency Recovery Key.", "error");
             if (authCodeInput) {
                 authCodeInput.focus();
                 authCodeInput.classList.add("border-red-500");
@@ -6881,19 +7507,34 @@ async function handleResetPassword(e) {
         return;
     }
 
-    // Call server API if available
+    // Authoritative Server API Verification
     try {
-        await fetch("/api/auth/reset-password", {
+        const res = await fetch("/api/auth/reset-password", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 account_identifier: account,
                 otp_code: otp,
+                challenge_id: currentForgotChallengeId,
                 new_password: newPass,
                 authenticator_code: authCode || null
             })
         });
-    } catch (err) {}
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(errData.detail || "Password reset failed. Please check your OTP and Authenticator code.", "error");
+            if (authCodeInput && (res.status === 400 || res.status === 403)) {
+                authCodeInput.focus();
+                authCodeInput.classList.add("border-red-500");
+            }
+            return;
+        }
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("Network error contacting security service.", "error");
+        return;
+    }
 
     // Update local storage registered gamers with hashed password
     const newHash = await hashPassword(newPass);
@@ -6999,6 +7640,11 @@ function closeModal(id) {
         el.classList.add('hidden');
         el.classList.remove('flex');
         el.style.display = 'none';
+    }
+    if (id === 'modal-2fa-setup' || id === 'modal-2fa-otp-setup') {
+        if (typeof clearSensitive2FAState === 'function') {
+            clearSensitive2FAState();
+        }
     }
     if (id === 'modal-video-player') {
         const v = document.getElementById('player-video-element');
@@ -7201,7 +7847,7 @@ async function expressInterest(tournamentId) {
 // 16. ADMIN & CO-ADMIN COMMAND CENTER CONTROLLER
 // ==========================================
 
-let currentAdminTab = 'tournaments';
+let currentAdminTab = 'overview';
 
 async function openAdminModal(tabName) {
     playCyberSound('click');
@@ -7214,7 +7860,7 @@ async function openAdminModal(tabName) {
     if (tabName) {
         switchAdminTab(tabName);
     } else {
-        switchAdminTab(currentAdminTab || 'tournaments');
+        switchAdminTab(currentAdminTab || 'overview');
     }
 }
 
@@ -7224,7 +7870,40 @@ function refreshCurrentAdminTab() {
     showToast("Admin Operations Telemetry Refreshed", "success");
 }
 
+function updateAdminNavVisibility() {
+    const isMain = isMainAdminUser();
+    const isAdmin = isAdminUser();
+    
+    const roleBadge = document.getElementById("admin-user-role-badge");
+    if (roleBadge) {
+        if (isMain) {
+            roleBadge.textContent = "ROLE: MASTER ADMIN";
+            roleBadge.className = "px-2 py-0.5 rounded text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 font-mono";
+        } else if (isAdmin) {
+            const role = (state.user && state.user.role) ? state.user.role.toUpperCase() : "CO_ADMIN";
+            roleBadge.textContent = `ROLE: ${role}`;
+            roleBadge.className = "px-2 py-0.5 rounded text-[10px] font-black uppercase bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono";
+        }
+    }
+    
+    // Master Admin-only tabs: Security Bindings & Role Governance
+    const secBtn = document.getElementById("admin-btn-security");
+    if (secBtn) secBtn.style.display = isMain ? "inline-flex" : "none";
+    
+    const rolesBtn = document.getElementById("admin-btn-roles");
+    if (rolesBtn) rolesBtn.style.display = isMain ? "inline-flex" : "none";
+}
+
 function switchAdminTab(tabName, pushHistory = true) {
+    updateAdminNavVisibility();
+    const masterAdminOnlyTabs = ['security', 'roles'];
+    if (masterAdminOnlyTabs.includes(tabName) && !isMainAdminUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⛔ Access Denied: Master Administrator privileges required for this section.", "error");
+        switchAdminTab('overview', false);
+        return;
+    }
+
     if (pushHistory && currentAdminTab && currentAdminTab !== tabName) {
         adminTabHistory.push(currentAdminTab);
     }
@@ -7233,18 +7912,19 @@ function switchAdminTab(tabName, pushHistory = true) {
 
     // Update Tab Buttons
     document.querySelectorAll('.admin-tab-btn').forEach(btn => {
-        btn.className = 'admin-tab-btn px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap bg-cyber-dark text-gray-400 border border-cyber-border hover:text-white transition-all';
+        btn.className = 'admin-tab-btn px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap bg-cyber-dark text-gray-400 border border-cyber-border hover:text-white transition-all cursor-pointer';
     });
     const activeBtn = document.getElementById(`admin-btn-${tabName}`);
     if (activeBtn) {
-        activeBtn.className = 'admin-tab-btn px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap bg-red-500/20 text-red-400 border border-red-500/40 glow-pink transition-all';
+        activeBtn.className = 'admin-tab-btn px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap bg-red-500/20 text-red-400 border border-red-500/40 glow-pink transition-all cursor-pointer';
     }
 
     const container = document.getElementById("admin-tab-container");
     if (!container) return;
     container.innerHTML = `<div class="py-16 text-center text-gray-400 font-bold"><i class="fa-solid fa-circle-notch fa-spin text-red-400 text-2xl mb-2"></i><br>Connecting to Admin Telemetry...</div>`;
 
-    if (tabName === 'tournaments') loadAdminTournamentsTab();
+    if (tabName === 'overview') loadAdminOverviewTab();
+    else if (tabName === 'tournaments') loadAdminTournamentsTab();
     else if (tabName === 'users') loadAdminUsersTab();
     else if (tabName === 'create-events') loadAdminCreateEventsTab();
     else if (tabName === 'storage') loadAdminStorageTab();
@@ -7259,26 +7939,583 @@ function switchAdminTab(tabName, pushHistory = true) {
     else if (tabName === 'security') loadAdminSecurityTab();
     else if (tabName === 'trends') loadAdminTrendsTab();
     else if (tabName === 'games') loadAdminCreateEventsTab();
+    else if (tabName === 'disputes') loadAdminDisputesTab();
+}
+
+// ==========================================
+// ADMIN TAB 0: EXECUTIVE OPERATIONS OVERVIEW
+// ==========================================
+
+async function loadAdminOverviewTab() {
+    const container = document.getElementById("admin-tab-container");
+    if (!container) return;
+
+    // Server-verified role check
+    const userRole = (state.user?.role || '').toUpperCase();
+    const canAccess = ['SUPERADMIN', 'ADMIN', 'CO_ADMIN'].includes(userRole);
+    if (!canAccess && !isAdminUser()) {
+        container.innerHTML = `
+            <div class="p-8 text-center bg-red-500/10 border border-red-500/30 rounded-2xl text-red-400 font-bold space-y-2">
+                <i class="fa-solid fa-lock text-3xl mb-1"></i>
+                <h4 class="font-orbitron font-black text-lg">ACCESS RESTRICTED</h4>
+                <p class="text-xs text-gray-400">Executive Overview is strictly restricted to tournament administrators and operators.</p>
+            </div>
+        `;
+        return;
+    }
+
+    // 1. Render Loading Skeleton
+    container.innerHTML = `
+        <div class="space-y-6 animate-pulse" id="admin-overview-skeleton">
+            <div class="flex items-center justify-between flex-wrap gap-3 pb-3 border-b border-cyber-border/40">
+                <div class="space-y-1.5">
+                    <div class="h-6 w-56 bg-cyber-dark/80 rounded-lg border border-cyber-border/60"></div>
+                    <div class="h-3 w-80 bg-cyber-dark/50 rounded"></div>
+                </div>
+                <div class="flex items-center gap-2">
+                    <div class="h-8 w-28 bg-cyber-dark/80 rounded-xl border border-cyber-border/60"></div>
+                    <div class="h-8 w-28 bg-cyber-dark/80 rounded-xl border border-cyber-border/60"></div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div class="p-4 rounded-2xl bg-cyber-dark/80 border border-cyber-border/60 space-y-2">
+                    <div class="h-3 w-24 bg-cyber-card rounded"></div>
+                    <div class="h-8 w-16 bg-cyber-card rounded"></div>
+                    <div class="h-2.5 w-32 bg-cyber-card/60 rounded"></div>
+                </div>
+                <div class="p-4 rounded-2xl bg-cyber-dark/80 border border-cyber-border/60 space-y-2">
+                    <div class="h-3 w-24 bg-cyber-card rounded"></div>
+                    <div class="h-8 w-16 bg-cyber-card rounded"></div>
+                    <div class="h-2.5 w-32 bg-cyber-card/60 rounded"></div>
+                </div>
+                <div class="p-4 rounded-2xl bg-cyber-dark/80 border border-cyber-border/60 space-y-2">
+                    <div class="h-3 w-24 bg-cyber-card rounded"></div>
+                    <div class="h-8 w-16 bg-cyber-card rounded"></div>
+                    <div class="h-2.5 w-32 bg-cyber-card/60 rounded"></div>
+                </div>
+                <div class="p-4 rounded-2xl bg-cyber-dark/80 border border-cyber-border/60 space-y-2">
+                    <div class="h-3 w-24 bg-cyber-card rounded"></div>
+                    <div class="h-8 w-16 bg-cyber-card rounded"></div>
+                    <div class="h-2.5 w-32 bg-cyber-card/60 rounded"></div>
+                </div>
+            </div>
+
+            <div class="p-4 rounded-2xl bg-cyber-dark/60 border border-cyber-border/40 h-14"></div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div class="p-4 rounded-2xl bg-cyber-dark/80 border border-cyber-border/60 space-y-3">
+                    <div class="h-4 w-40 bg-cyber-card rounded"></div>
+                    <div class="h-20 bg-cyber-card/40 rounded-xl"></div>
+                    <div class="h-20 bg-cyber-card/40 rounded-xl"></div>
+                </div>
+                <div class="p-4 rounded-2xl bg-cyber-dark/80 border border-cyber-border/60 space-y-3">
+                    <div class="h-4 w-40 bg-cyber-card rounded"></div>
+                    <div class="h-20 bg-cyber-card/40 rounded-xl"></div>
+                    <div class="h-20 bg-cyber-card/40 rounded-xl"></div>
+                </div>
+            </div>
+
+            <div class="p-4 rounded-2xl bg-cyber-dark/80 border border-cyber-border/60 space-y-3">
+                <div class="h-4 w-48 bg-cyber-card rounded"></div>
+                <div class="h-12 bg-cyber-card/40 rounded-xl"></div>
+                <div class="h-12 bg-cyber-card/40 rounded-xl"></div>
+            </div>
+        </div>
+    `;
+
+    // 2. Telemetry Ingestion
+    const startTime = performance.now();
+    const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
+
+    let pulseData = null;
+    let disputesData = null;
+    let ticketsData = null;
+    let fetchErrorDetail = null;
+
+    try {
+        const [pulseRes, disputesRes, ticketsRes] = await Promise.allSettled([
+            fetch("/api/admin/monitoring/pulse", { headers }),
+            fetch("/api/admin/matches/disputed", { headers }),
+            fetch("/api/admin/tickets?status_filter=OPEN", { headers })
+        ]);
+
+        const apiResponseTimeMs = Math.round(performance.now() - startTime);
+
+        if (pulseRes.status === 'fulfilled' && pulseRes.value.ok) {
+            pulseData = await pulseRes.value.json();
+        } else {
+            const statusText = pulseRes.status === 'fulfilled' ? `HTTP ${pulseRes.value.status}` : 'Network unreachable';
+            fetchErrorDetail = statusText;
+        }
+
+        if (disputesRes.status === 'fulfilled' && disputesRes.value.ok) {
+            try { disputesData = await disputesRes.value.json(); } catch (e) {}
+        }
+
+        if (ticketsRes.status === 'fulfilled' && ticketsRes.value.ok) {
+            try { ticketsData = await ticketsRes.value.json(); } catch (e) {}
+        }
+
+        // If primary pulse endpoint failed, render graceful Unavailable State (no fake zeros!)
+        if (!pulseData) {
+            renderOverviewUnavailableState(container, fetchErrorDetail || 'Telemetry stream offline', new Date().toLocaleTimeString());
+            return;
+        }
+
+        // Update nav badges if DOM elements exist
+        const ticketsBadge = document.getElementById("admin-open-tickets-badge");
+        if (ticketsBadge) {
+            ticketsBadge.innerText = pulseData.open_tickets || 0;
+        }
+        const disputesBadge = document.getElementById("admin-disputed-matches-badge");
+        if (disputesBadge) {
+            disputesBadge.innerText = pulseData.disputed_matches || 0;
+            if (pulseData.disputed_matches > 0) {
+                disputesBadge.classList.remove("hidden");
+            } else {
+                disputesBadge.classList.add("hidden");
+            }
+        }
+
+        // 3. Render Complete Executive Dashboard
+        renderOverviewDashboardUI(container, pulseData, disputesData, ticketsData, apiResponseTimeMs);
+
+    } catch (err) {
+        renderOverviewUnavailableState(container, err.message || 'Client telemetry error', new Date().toLocaleTimeString());
+    }
+}
+
+function renderOverviewDashboardUI(container, pulse, disputesData, ticketsData, apiResponseTimeMs) {
+    const isHealthy = (pulse.status || '').toUpperCase() === 'HEALTHY' || (pulse.status || '').toUpperCase() === 'OK';
+    const nowTimeStr = new Date().toLocaleTimeString();
+
+    // Prepare disputed items preview list
+    const disputesList = (disputesData && Array.isArray(disputesData.disputes)) ? disputesData.disputes : [];
+    const openTicketsList = Array.isArray(ticketsData) ? ticketsData : [];
+
+    container.innerHTML = `
+        <div class="space-y-6">
+            <!-- Header Controls & Telemetry Indicator -->
+            <div class="flex items-center justify-between flex-wrap gap-3 pb-3 border-b border-cyber-border/70">
+                <div class="space-y-0.5">
+                    <div class="flex items-center gap-2">
+                        <h3 class="font-orbitron font-black text-lg sm:text-xl text-white tracking-wide">
+                            EXECUTIVE OPERATIONS OVERVIEW
+                        </h3>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider ${isHealthy ? 'bg-green-500/20 text-green-400 border border-green-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'} flex items-center gap-1.5 font-mono">
+                            <span class="w-1.5 h-1.5 rounded-full ${isHealthy ? 'bg-green-400 animate-pulse' : 'bg-amber-400'}"></span>
+                            ${escapeHtml(pulse.status || 'ACTIVE')}
+                        </span>
+                    </div>
+                    <p class="text-xs text-gray-400">
+                        Live platform health, operational action queues, and real-time audit trail.
+                    </p>
+                </div>
+                <div class="flex items-center gap-2.5">
+                    <span class="px-3 py-1.5 rounded-xl bg-cyber-dark/80 border border-cyber-border text-[11px] font-mono text-gray-400 hidden sm:inline-flex items-center gap-1.5">
+                        <i class="fa-solid fa-clock text-cyan-400 text-[10px]"></i> Synced: <span id="overview-sync-time" class="text-gray-200 font-bold">${nowTimeStr}</span>
+                    </span>
+                    <button onclick="loadAdminOverviewTab()" class="px-3.5 py-1.5 rounded-xl bg-cyber-dark hover:bg-cyan-500/20 text-cyan-300 hover:text-cyan-200 border border-cyan-500/40 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow">
+                        <i class="fa-solid fa-rotate text-cyan-400"></i> <span>Refresh Telemetry</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Primary Metric Cards (Verified Backend Pulse Data) -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <!-- Card 1: Active Tournaments -->
+                <div class="p-4 rounded-2xl bg-cyber-dark border border-cyber-border space-y-1.5 shadow min-w-0">
+                    <div class="flex items-center justify-between">
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-wider truncate">Active Tournaments</p>
+                        <i class="fa-solid fa-trophy text-amber-400 text-sm"></i>
+                    </div>
+                    <p class="font-orbitron font-black text-2xl sm:text-3xl text-cyan-400 truncate">
+                        ${pulse.active_tournaments !== undefined ? pulse.active_tournaments : '<span class="text-xs text-gray-500">Unavailable</span>'}
+                    </p>
+                    <div class="flex items-center justify-between pt-1">
+                        <span class="text-[10px] text-gray-400 truncate">Registration &amp; Live</span>
+                        <button onclick="switchAdminTab('tournaments')" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-bold flex items-center gap-1 cursor-pointer">
+                            Manage <i class="fa-solid fa-arrow-right text-[8px]"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Card 2: Ready Matches (Verified: counts READY matches from tournament brackets) -->
+                <div class="p-4 rounded-2xl bg-cyber-dark border border-cyber-border space-y-1.5 shadow min-w-0">
+                    <div class="flex items-center justify-between">
+                        <p class="text-[10px] text-gray-400 uppercase font-bold tracking-wider truncate">Ready Matches</p>
+                        <i class="fa-solid fa-gamepad text-cyan-400 text-sm"></i>
+                    </div>
+                    <p class="font-orbitron font-black text-2xl sm:text-3xl text-emerald-400 truncate">
+                        ${pulse.active_matches !== undefined ? pulse.active_matches : '<span class="text-xs text-gray-500">Unavailable</span>'}
+                    </p>
+                    <div class="flex items-center justify-between pt-1">
+                        <span class="text-[10px] text-gray-400 truncate">Brackets Check-in Ready</span>
+                        <button onclick="switchAdminTab('tournaments')" class="text-[10px] text-cyan-400 hover:text-cyan-300 font-bold flex items-center gap-1 cursor-pointer">
+                            Events <i class="fa-solid fa-arrow-right text-[8px]"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Card 3: Disputed Matches -->
+                <div class="p-4 rounded-2xl ${pulse.disputed_matches > 0 ? 'bg-red-950/20 border-red-500/50' : 'bg-cyber-dark border-cyber-border'} space-y-1.5 shadow min-w-0">
+                    <div class="flex items-center justify-between">
+                        <p class="text-[10px] ${pulse.disputed_matches > 0 ? 'text-red-400 font-black' : 'text-gray-400'} uppercase font-bold tracking-wider truncate">Disputed Matches</p>
+                        <i class="fa-solid fa-scale-balanced ${pulse.disputed_matches > 0 ? 'text-red-400 animate-pulse' : 'text-gray-400'} text-sm"></i>
+                    </div>
+                    <p class="font-orbitron font-black text-2xl sm:text-3xl ${pulse.disputed_matches > 0 ? 'text-red-400' : 'text-gray-300'} truncate">
+                        ${pulse.disputed_matches !== undefined ? pulse.disputed_matches : '<span class="text-xs text-gray-500">Unavailable</span>'}
+                    </p>
+                    <div class="flex items-center justify-between pt-1">
+                        <span class="text-[10px] ${pulse.disputed_matches > 0 ? 'text-red-300 font-semibold' : 'text-gray-400'} truncate">
+                            ${pulse.disputed_matches > 0 ? 'Requires Arbitration' : 'All Clean'}
+                        </span>
+                        <button onclick="switchAdminTab('disputes')" class="text-[10px] text-amber-400 hover:text-amber-300 font-bold flex items-center gap-1 cursor-pointer">
+                            Arbiter <i class="fa-solid fa-arrow-right text-[8px]"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Card 4: Open Grievance Tickets -->
+                <div class="p-4 rounded-2xl ${pulse.open_tickets > 0 ? 'bg-amber-950/20 border-amber-500/50' : 'bg-cyber-dark border-cyber-border'} space-y-1.5 shadow min-w-0">
+                    <div class="flex items-center justify-between">
+                        <p class="text-[10px] ${pulse.open_tickets > 0 ? 'text-amber-400 font-black' : 'text-gray-400'} uppercase font-bold tracking-wider truncate">Open Tickets</p>
+                        <i class="fa-solid fa-headset ${pulse.open_tickets > 0 ? 'text-amber-400' : 'text-gray-400'} text-sm"></i>
+                    </div>
+                    <p class="font-orbitron font-black text-2xl sm:text-3xl ${pulse.open_tickets > 0 ? 'text-amber-400' : 'text-gray-300'} truncate">
+                        ${pulse.open_tickets !== undefined ? pulse.open_tickets : '<span class="text-xs text-gray-500">Unavailable</span>'}
+                    </p>
+                    <div class="flex items-center justify-between pt-1">
+                        <span class="text-[10px] ${pulse.open_tickets > 0 ? 'text-amber-300 font-semibold' : 'text-gray-400'} truncate">
+                            ${pulse.open_tickets > 0 ? 'Staff Triage Pending' : 'Queue Empty'}
+                        </span>
+                        <button onclick="switchAdminTab('tickets')" class="text-[10px] text-violet-400 hover:text-violet-300 font-bold flex items-center gap-1 cursor-pointer">
+                            Desk <i class="fa-solid fa-arrow-right text-[8px]"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- System Health & Telemetry Strip -->
+            <div class="p-3.5 sm:p-4 rounded-2xl bg-cyber-card/80 border border-cyber-border/80 flex items-center justify-between flex-wrap gap-3 shadow">
+                <div class="flex items-center gap-4 sm:gap-6 flex-wrap text-xs">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-shield-halved text-cyan-400"></i>
+                        <span class="text-gray-400">DB Integrity:</span>
+                        <span class="font-mono font-bold text-gray-200">${escapeHtml(pulse.db_integrity || 'OK (WAL MODE)')}</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-gauge-high text-green-400"></i>
+                        <span class="text-gray-400">API Response Time:</span>
+                        <span class="font-mono font-bold text-green-400">${apiResponseTimeMs} ms</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-display text-blue-400"></i>
+                        <span class="text-gray-400">Connected Screens:</span>
+                        <span class="font-mono font-bold text-blue-300">${pulse.connected_screens !== undefined ? pulse.connected_screens : 'N/A'}</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-users text-purple-400"></i>
+                        <span class="text-gray-400">Total Gamers:</span>
+                        <span class="font-mono font-bold text-purple-300">${pulse.total_gamers !== undefined ? pulse.total_gamers : 'N/A'}</span>
+                    </div>
+                </div>
+                <div class="text-[11px] font-mono text-gray-500">
+                    Checked: ${escapeHtml(pulse.checked_at ? new Date(pulse.checked_at).toLocaleTimeString() : nowTimeStr)}
+                </div>
+            </div>
+
+            <!-- Operational Queues: 2 Columns for Disputes and Tickets -->
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <!-- Column 1: Disputed Matches Queue -->
+                <div class="p-4 sm:p-5 rounded-2xl bg-cyber-dark border border-cyber-border space-y-3.5 shadow">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-scale-balanced text-amber-400"></i>
+                            <h4 class="font-orbitron font-bold text-sm text-gray-200">MATCH DISPUTES QUEUE</h4>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-black ${disputesList.length > 0 ? 'bg-red-500/20 text-red-400 border border-red-500/40' : 'bg-cyber-card text-gray-400 border border-cyber-border'}">
+                                ${disputesList.length} PENDING
+                            </span>
+                        </div>
+                        <button onclick="switchAdminTab('disputes')" class="text-xs text-amber-400 hover:text-amber-300 font-bold flex items-center gap-1 cursor-pointer">
+                            Open Arbiter <i class="fa-solid fa-chevron-right text-[10px]"></i>
+                        </button>
+                    </div>
+
+                    ${disputesList.length === 0 ? `
+                        <div class="p-6 text-center text-xs text-gray-400 space-y-1.5 rounded-xl bg-cyber-card/40 border border-cyber-border/40">
+                            <i class="fa-solid fa-circle-check text-green-400 text-xl mb-1"></i>
+                            <p class="font-bold text-gray-300">No Disputed Matches Pending</p>
+                            <p class="text-[11px] text-gray-500">All tournament score submissions are resolved and verified.</p>
+                        </div>
+                    ` : `
+                        <div class="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                            ${disputesList.slice(0, 4).map(d => `
+                                <div class="p-3 rounded-xl bg-cyber-card/60 border border-cyber-border/80 hover:border-amber-500/40 transition-colors space-y-1.5 text-xs">
+                                    <div class="flex items-center justify-between">
+                                        <span class="font-bold text-white truncate max-w-[200px]">
+                                            ${escapeHtml(d.tournament_title || 'Tournament Event')}
+                                        </span>
+                                        <span class="text-[10px] font-mono text-gray-400">
+                                            ${d.disputed_at ? new Date(d.disputed_at).toLocaleTimeString() : 'Pending'}
+                                        </span>
+                                    </div>
+                                    <div class="flex items-center justify-between text-[11px]">
+                                        <span class="text-gray-300">
+                                            <strong class="text-cyan-400">${escapeHtml(d.player_a_username || 'Player 1')}</strong> vs <strong class="text-pink-400">${escapeHtml(d.player_b_username || 'Player 2')}</strong>
+                                        </span>
+                                        <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                            ${escapeHtml(d.status || 'DISPUTED')}
+                                        </span>
+                                    </div>
+                                    <p class="text-[11px] text-gray-400 truncate">
+                                        ${escapeHtml(d.disputed_reason || 'Score dispute flagged by participant.')}
+                                    </p>
+                                    <div class="pt-1 flex justify-end">
+                                        <button onclick="switchAdminTab('disputes')" class="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300 text-[10px] font-bold transition-all cursor-pointer flex items-center gap-1">
+                                            Review in Arbiter <i class="fa-solid fa-arrow-right text-[8px]"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                            `).join('')}
+                            ${disputesList.length > 4 ? `
+                                <p class="text-center text-[11px] text-gray-500 pt-1">
+                                    + ${disputesList.length - 4} more dispute(s) in queue
+                                </p>
+                            ` : ''}
+                        </div>
+                    `}
+                </div>
+
+                <!-- Column 2: Open Support Tickets Queue -->
+                <div class="p-4 sm:p-5 rounded-2xl bg-cyber-dark border border-cyber-border space-y-3.5 shadow">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <i class="fa-solid fa-headset text-violet-400"></i>
+                            <h4 class="font-orbitron font-bold text-sm text-gray-200">GRIEVANCES &amp; SUPPORT QUEUE</h4>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-mono font-black ${openTicketsList.length > 0 ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40' : 'bg-cyber-card text-gray-400 border border-cyber-border'}">
+                                ${openTicketsList.length} OPEN
+                            </span>
+                        </div>
+                        <button onclick="switchAdminTab('tickets')" class="text-xs text-violet-400 hover:text-violet-300 font-bold flex items-center gap-1 cursor-pointer">
+                            Open Desk <i class="fa-solid fa-chevron-right text-[10px]"></i>
+                        </button>
+                    </div>
+
+                    ${openTicketsList.length === 0 ? `
+                        <div class="p-6 text-center text-xs text-gray-400 space-y-1.5 rounded-xl bg-cyber-card/40 border border-cyber-border/40">
+                            <i class="fa-solid fa-circle-check text-green-400 text-xl mb-1"></i>
+                            <p class="font-bold text-gray-300">Support Queue Clear</p>
+                            <p class="text-[11px] text-gray-500">Zero open player support or grievance tickets awaiting triage.</p>
+                        </div>
+                    ` : `
+                        <div class="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                            ${openTicketsList.slice(0, 4).map(t => `
+                                <div class="p-3 rounded-xl bg-cyber-card/60 border border-cyber-border/80 hover:border-violet-500/40 transition-colors space-y-1.5 text-xs">
+                                    <div class="flex items-center justify-between">
+                                        <div class="flex items-center gap-1.5">
+                                            <span class="font-mono text-[10px] text-gray-400">#${escapeHtml(t.ticket_number || 'TICK')}</span>
+                                            <span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-violet-500/20 text-violet-300 border border-violet-500/40">
+                                                ${escapeHtml(t.category || 'SUPPORT')}
+                                            </span>
+                                        </div>
+                                        <span class="text-[10px] font-mono text-gray-400">
+                                            ${t.created_at ? new Date(t.created_at).toLocaleTimeString() : 'Recent'}
+                                        </span>
+                                    </div>
+                                    <p class="font-bold text-white text-[11px] truncate">
+                                        ${escapeHtml(t.subject || 'Support Request')}
+                                    </p>
+                                    <div class="flex items-center justify-between text-[10px] text-gray-400">
+                                        <span>User: <strong class="text-cyan-400">${escapeHtml(t.creator_name || 'Player')}</strong></span>
+                                        <button onclick="switchAdminTab('tickets')" class="px-2 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 border border-violet-500/30 text-violet-300 text-[10px] font-bold transition-all cursor-pointer flex items-center gap-1">
+                                            Triage <i class="fa-solid fa-arrow-right text-[8px]"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                            `).join('')}
+                            ${openTicketsList.length > 4 ? `
+                                <p class="text-center text-[11px] text-gray-500 pt-1">
+                                    + ${openTicketsList.length - 4} more ticket(s) in queue
+                                </p>
+                            ` : ''}
+                        </div>
+                    `}
+                </div>
+            </div>
+
+            <!-- Recent Operational Activity (Audit Trail) -->
+            <div class="p-4 sm:p-5 rounded-2xl bg-cyber-dark border border-cyber-border space-y-3 shadow">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-list-check text-cyan-400"></i>
+                        <h4 class="font-orbitron font-bold text-sm text-gray-200">RECENT OPERATIONS AUDIT TRAIL</h4>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-mono text-gray-400 bg-cyber-card border border-cyber-border hidden sm:inline-block">
+                            APPEND-ONLY SECURE LOG
+                        </span>
+                    </div>
+                    <span class="text-[10px] text-gray-400 font-mono">
+                        ${(pulse.recent_audit_logs || []).length} Event(s)
+                    </span>
+                </div>
+
+                <div id="admin-overview-audit-list" class="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+                    <!-- Populated via safe DOM manipulation by renderSanitizedAuditTrail() -->
+                </div>
+            </div>
+        </div>
+    `;
+
+    // Populate the audit log container safely using DOM textContent methods (Privacy rule: no IP addresses, no secrets)
+    const auditContainer = document.getElementById("admin-overview-audit-list");
+    if (auditContainer) {
+        renderSanitizedAuditTrail(auditContainer, pulse.recent_audit_logs);
+    }
+}
+
+function renderSanitizedAuditTrail(containerEl, auditLogs) {
+    containerEl.innerHTML = '';
+    if (!auditLogs || !Array.isArray(auditLogs) || auditLogs.length === 0) {
+        const emptyDiv = document.createElement('div');
+        emptyDiv.className = 'p-6 text-center text-xs text-gray-500 font-medium rounded-xl bg-cyber-card/40 border border-cyber-border/40';
+        emptyDiv.textContent = 'No operational audit events recorded recently.';
+        containerEl.appendChild(emptyDiv);
+        return;
+    }
+
+    auditLogs.forEach(log => {
+        const row = document.createElement('div');
+        row.className = 'p-3 rounded-xl bg-cyber-card/50 border border-cyber-border/70 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-cyber-card/80 transition-colors';
+
+        const left = document.createElement('div');
+        left.className = 'space-y-1 min-w-0 flex-1';
+
+        const topBadgeRow = document.createElement('div');
+        topBadgeRow.className = 'flex items-center gap-2 flex-wrap';
+
+        const actionBadge = document.createElement('span');
+        actionBadge.className = 'px-2 py-0.5 rounded text-[10px] font-black font-mono tracking-wider bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+        actionBadge.textContent = String(log.action || 'ACTIVITY').toUpperCase();
+        topBadgeRow.appendChild(actionBadge);
+
+        if (log.user_id) {
+            const userBadge = document.createElement('span');
+            userBadge.className = 'px-1.5 py-0.5 rounded text-[9px] font-mono text-gray-400 bg-cyber-dark border border-cyber-border';
+            userBadge.textContent = `UID: ${String(log.user_id).slice(0, 8)}`;
+            topBadgeRow.appendChild(userBadge);
+        }
+        left.appendChild(topBadgeRow);
+
+        const detailsP = document.createElement('p');
+        detailsP.className = 'text-gray-300 text-xs break-words pt-0.5';
+
+        // Deep credential sanitization (redacts both credential labels and sensitive values)
+        let safeDetails = String(log.details || 'System operational event');
+
+        // 1. Redact Authorization headers and Bearer tokens: e.g. "Authorization: Bearer xyz", "Bearer eyJhb..."
+        const authBearerPattern = /\b(?:authorization|auth)\s*[:=]?\s*(?:bearer\s+)?(?:"[^"]+"|\'[^\']+\'|[^\s,;]+)|\bbearer\s*[:=]?\s*(?:"[^"]+"|\'[^\']+\'|[^\s,;]+)/gi;
+        safeDetails = safeDetails.replace(authBearerPattern, '[REDACTED]');
+
+        // 2. Redact OTP / 2FA verification codes: e.g. "OTP code: 492019", "otp 123456", "OTP=889900"
+        const otpPattern = /\b(?:otp|totp|pin|2fa)\s*(?:code|pin|token|secret)?\s*[:=]?\s*(?:"[^"]+"|\'[^\']+\'|[0-9a-zA-Z]{4,8})/gi;
+        safeDetails = safeDetails.replace(otpPattern, '[REDACTED]');
+
+        // 3. Redact key-value credentials: keyword + separator (:|=|space|to|is|was) + secret value (quoted or unquoted)
+        const kvCredentialPattern = /["']?(?:password|passwd|access_token|refresh_token|token|api[_-]?key|auth(?:orization)?[_-]?key|recovery[_-]?key|private[_-]?key|secret)["']?\s*(?:[:=]|\s+(?:to|is|was)?\s*)\s*(?:"[^"]+"|\'[^\']+\'|[^\s,;]+)/gi;
+        safeDetails = safeDetails.replace(kvCredentialPattern, '[REDACTED]');
+
+        // 4. Redact standalone secret key/token hashes if any remain (e.g. "secret SuperSecretPass123")
+        const secretPattern = /\b(?:secret|token)\s*[:=]?\s*(?:"[^"]+"|\'[^\']+\'|[^\s,;]+)/gi;
+        safeDetails = safeDetails.replace(secretPattern, '[REDACTED]');
+
+        // 5. Redact IPv4 addresses
+        const ipPattern = /\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b/g;
+        safeDetails = safeDetails.replace(ipPattern, '[REDACTED]');
+
+        // Safe DOM insertion via textContent node
+        detailsP.textContent = safeDetails;
+        left.appendChild(detailsP);
+
+        row.appendChild(left);
+
+        const right = document.createElement('div');
+        right.className = 'text-[10px] text-gray-500 font-mono whitespace-nowrap self-start sm:self-center';
+        try {
+            right.textContent = log.created_at ? new Date(log.created_at).toLocaleTimeString() : 'Recent';
+        } catch (e) {
+            right.textContent = 'Recent';
+        }
+        row.appendChild(right);
+
+        // NOTICE: log.ip_address is intentionally NEVER rendered to comply with privacy rules
+        containerEl.appendChild(row);
+    });
+}
+
+function renderOverviewUnavailableState(container, errorDetail, attemptTime) {
+    container.innerHTML = `
+        <div class="space-y-6">
+            <!-- Alert Banner -->
+            <div class="p-6 rounded-2xl bg-amber-500/10 border border-amber-500/40 text-amber-300 space-y-3">
+                <div class="flex items-center gap-3">
+                    <i class="fa-solid fa-triangle-exclamation text-2xl text-amber-400"></i>
+                    <div>
+                        <h4 class="font-orbitron font-bold text-base text-white">OPERATIONS TELEMETRY UNAVAILABLE</h4>
+                        <p class="text-xs text-amber-200/90 pt-0.5">
+                            Could not connect to the live platform monitoring engine. Metric counters are marked unavailable to prevent erroneous operational decisions.
+                        </p>
+                    </div>
+                </div>
+                <div class="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-amber-500/20 text-xs">
+                    <span class="font-mono text-amber-400 text-[11px]">Reason: ${escapeHtml(errorDetail)} &bull; Attempted: ${escapeHtml(attemptTime)}</span>
+                    <button onclick="loadAdminOverviewTab()" class="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow">
+                        <i class="fa-solid fa-rotate text-amber-400"></i> Retry Telemetry Connection
+                    </button>
+                </div>
+            </div>
+
+            <!-- Unavailable Metric Cards (Never Fake Zeros!) -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                <div class="p-4 rounded-2xl bg-cyber-dark/60 border border-cyber-border/60 space-y-1">
+                    <p class="text-[10px] text-gray-500 uppercase font-bold">Active Tournaments</p>
+                    <p class="font-orbitron font-extrabold text-lg text-gray-500">Unavailable</p>
+                    <p class="text-[10px] text-gray-600">Telemetry Disconnected</p>
+                </div>
+                <div class="p-4 rounded-2xl bg-cyber-dark/60 border border-cyber-border/60 space-y-1">
+                    <p class="text-[10px] text-gray-500 uppercase font-bold">Ready Matches</p>
+                    <p class="font-orbitron font-extrabold text-lg text-gray-500">Unavailable</p>
+                    <p class="text-[10px] text-gray-600">Telemetry Disconnected</p>
+                </div>
+                <div class="p-4 rounded-2xl bg-cyber-dark/60 border border-cyber-border/60 space-y-1">
+                    <p class="text-[10px] text-gray-500 uppercase font-bold">Disputed Matches</p>
+                    <p class="font-orbitron font-extrabold text-lg text-gray-500">Unavailable</p>
+                    <p class="text-[10px] text-gray-600">Telemetry Disconnected</p>
+                </div>
+                <div class="p-4 rounded-2xl bg-cyber-dark/60 border border-cyber-border/60 space-y-1">
+                    <p class="text-[10px] text-gray-500 uppercase font-bold">Open Tickets</p>
+                    <p class="font-orbitron font-extrabold text-lg text-gray-500">Unavailable</p>
+                    <p class="text-[10px] text-gray-600">Telemetry Disconnected</p>
+                </div>
+            </div>
+        </div>
+    `;
 }
 
 // ==========================================
 // ADMIN TAB 1: EVENT & TOURNAMENT MANAGEMENT
 // ==========================================
 
-async function loadAdminTournamentsTab() {
-    let tournaments = state.tournaments;
-    if (!tournaments || tournaments.length === 0) {
+async function loadAdminTournamentsTab(forceRefresh = false) {
+    if (forceRefresh || !state.tournaments || state.tournaments.length === 0) {
         try {
             const res = await fetch("/api/tournaments");
             if (res.ok) {
-                tournaments = await res.json();
+                state.tournaments = await res.json();
             }
         } catch (e) {}
     }
-    if (!tournaments) {
-        tournaments = [];
-    }
-    state.tournaments = tournaments;
+    let tournaments = state.tournaments || [];
 
     const totalPrize = tournaments.reduce((acc, t) => acc + (Number(t.prize_pool) || 0), 0);
     const inProgress = tournaments.filter(t => t.status === 'IN_PROGRESS' || t.lifecycle_state === 'IN_PROGRESS').length;
@@ -7578,10 +8815,36 @@ const DEFAULT_GAMES_CATALOG = [
     { id: "rocket_league", name: "Rocket League", category: "Sports / Action", icon: "🏎️", is_active: true, banner_url: "https://images.unsplash.com/photo-1511512578047-dfb367046420?w=800&auto=format&fit=crop&q=80" }
 ];
 
+async function fetchGamesCatalog() {
+    try {
+        const res = await fetch("/api/games");
+        if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data) && data.length > 0) {
+                state.games = data;
+                try {
+                    localStorage.setItem("nexus_games_catalog", JSON.stringify(data));
+                } catch (e) {}
+                return data;
+            }
+        }
+    } catch (e) {}
+    if (state.games && Array.isArray(state.games) && state.games.length > 0) return state.games;
+    return getDynamicGames();
+}
+
 function getDynamicGames() {
+    if (state.games && Array.isArray(state.games) && state.games.length > 0) {
+        return state.games;
+    }
     try {
         const cached = localStorage.getItem("nexus_games_catalog");
-        if (cached) return JSON.parse(cached);
+        if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+                return parsed;
+            }
+        }
     } catch (e) {}
     return DEFAULT_GAMES_CATALOG;
 }
@@ -7593,7 +8856,7 @@ function saveDynamicGames(games) {
 }
 
 async function loadAdminCreateEventsTab() {
-    const games = getDynamicGames();
+    const games = await fetchGamesCatalog();
     const container = document.getElementById("admin-tab-container");
     container.innerHTML = `
         <div class="space-y-6">
@@ -7764,55 +9027,112 @@ async function loadAdminCreateEventsTab() {
     }
 }
 
-function handleAdminDeployTournament(e) {
+async function handleAdminDeployTournament(e) {
     if (e && e.preventDefault) e.preventDefault();
     if (typeof playCyberSound === 'function') playCyberSound('click');
-    const gameRaw = document.getElementById("adm-tourn-game")?.value || "bgmi|BGMI Mobile";
+
+    if (!isAdminUser() || !state.token) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Access Denied: Admin or Co-Admin privileges required to deploy tournaments.", "error");
+        return;
+    }
+
+    const form = e.target;
+    const submitBtn = (form && typeof form.querySelector === 'function') ? form.querySelector('button[type="submit"]') : null;
+    if (submitBtn && submitBtn.disabled) return;
+
+    const gameRaw = document.getElementById("adm-tourn-game")?.value || "";
     const [gameId, gameTitle] = gameRaw.split("|");
     const title = (document.getElementById("adm-tourn-title")?.value || "").trim();
     const mode = document.getElementById("adm-tourn-mode")?.value || "Squad (4v4)";
     const fee = Number(document.getElementById("adm-tourn-fee")?.value) || 0;
     const prize = Number(document.getElementById("adm-tourn-prize")?.value) || 0;
     const slots = Number(document.getElementById("adm-tourn-slots")?.value) || 16;
+    const timeVal = document.getElementById("adm-tourn-time")?.value;
     const banner = (document.getElementById("adm-tourn-banner")?.value || "").trim() || "https://images.unsplash.com/photo-1542751371-adc38448a05e?w=800&auto=format&fit=crop&q=80";
 
-    if (!title) {
-        showToast("Please enter a tournament title", "error");
+    // Client-side validations conforming to TournamentCreateRequest
+    if (!title || title.length < 3) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Tournament title must be at least 3 characters long.", "error");
+        return;
+    }
+    if (!gameId) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Please select a supported game title.", "error");
+        return;
+    }
+    if (fee < 0 || prize < 0) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Entry fee and prize pool must be non-negative values.", "error");
+        return;
+    }
+    if (slots < 2) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Tournament must have at least 2 participants.", "error");
         return;
     }
 
-    const newTournament = {
-        id: "t_" + Date.now(),
-        title: title,
-        game_id: gameId,
-        game_title: gameTitle,
-        game_mode: mode,
-        map_name: "Championship Arena",
-        server_region: "Mumbai Cluster",
-        entry_fee: fee,
-        prize_pool: prize,
-        coin_entry_fee: fee,
-        max_participants: slots,
-        participants_count: 1,
-        status: "REGISTRATION",
-        current_round: "Registration Open",
-        urgency_tag: "⚡ NEWLY DEPLOYED",
-        format: mode.includes("100") ? "BATTLE_ROYALE" : "SINGLE_ELIMINATION",
-        hype: { hype_score: 99, badge_text: "🔥 NEW EVENT", badge_color: "#00f2fe", trend_status: "Just Launched" },
-        banner_url: banner,
-        rules: "Standard competitive ruleset. Anti-cheat mandatory. Admin referee decisions final."
-    };
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Deploying to Backend...';
+    }
 
-    if (!state.tournaments) state.tournaments = [];
-    state.tournaments.unshift(newTournament);
     try {
-        localStorage.setItem("nexus_tournaments", JSON.stringify(state.tournaments));
-    } catch (err) {}
+        const payload = {
+            title: title,
+            game_id: gameId,
+            entry_fee: fee,
+            prize_pool: prize,
+            coin_entry_fee: fee || 500,
+            max_participants: slots,
+            format: mode.includes("100") ? "BATTLE_ROYALE" : "SINGLE_ELIMINATION",
+            rules: "Standard competitive ruleset. Anti-cheat mandatory. Admin referee decisions final.",
+            banner_url: banner,
+            registration_deadline: timeVal ? new Date(timeVal).toISOString() : null
+        };
 
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`🏆 Tournament "${title}" published live to Arena!`, "success");
-    loadAdminTournamentsTab();
-    renderTournaments('all');
+        const res = await fetch("/api/tournaments", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${state.token}`
+            },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (typeof playCyberSound === 'function') playCyberSound('success');
+            showToast(`🏆 Tournament "${title}" successfully deployed and saved to backend!`, "success");
+            if (form && typeof form.reset === 'function') form.reset();
+            await loadTournaments();
+            if (typeof loadAdminTournamentsTab === 'function') {
+                await loadAdminTournamentsTab(true);
+            }
+        } else {
+            const data = await res.json().catch(() => ({}));
+            let errMsg = data.detail || "Failed to deploy tournament.";
+            if (res.status === 503 && data.status === "FINANCIAL_TRANSACTIONS_INACTIVE") {
+                errMsg = "Prize pool escrow holds are disabled (FINANCIAL_TRANSACTIONS_ACTIVE=false). Create tournament with ₹0 prize pool or community format.";
+            } else if (res.status === 403) {
+                errMsg = "Access Denied: Administrative privileges required.";
+            } else if (Array.isArray(data.detail)) {
+                errMsg = data.detail.map(d => d.msg || (d.loc ? d.loc.join('.') : '')).join(", ");
+            }
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(`⚠️ ${errMsg}`, "error");
+        }
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Network error while connecting to tournament backend.", "error");
+    } finally {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origBtnHtml || '<i class="fa-solid fa-rocket"></i> Deploy Tournament to Live Arena';
+        }
+    }
 }
 
 // ==========================================
@@ -7979,16 +9299,27 @@ function onAdminTournGameChange(val) {
     }
 }
 
-function handleAdminAddGame(e) {
+async function handleAdminAddGame(e) {
     if (e && e.preventDefault) e.preventDefault();
     if (typeof playCyberSound === 'function') playCyberSound('click');
+
+    if (!isAdminUser() || !state.token) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Access Denied: Admin or Co-Admin privileges required to add games.", "error");
+        return;
+    }
+
+    const form = e.target;
+    const submitBtn = (form && typeof form.querySelector === 'function') ? form.querySelector('button[type="submit"]') : null;
+    if (submitBtn && submitBtn.disabled) return;
 
     const name = (document.getElementById("add-game-name")?.value || "").trim();
     const cat = document.getElementById("add-game-category")?.value || "Esports";
     const icon = (document.getElementById("add-game-icon")?.value || "").trim() || "🎮";
 
-    if (!name) {
-        showToast("Please enter a game name", "error");
+    if (!name || name.length < 2) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Please enter a game name (at least 2 characters).", "error");
         return;
     }
 
@@ -8001,86 +9332,153 @@ function handleAdminAddGame(e) {
         bannerUrl = "https://images.unsplash.com/photo-1542751371-adc38448a05e?w=800&auto=format&fit=crop&q=80";
     }
 
-    const games = getDynamicGames();
-    const id = name.toLowerCase().replace(/[^a-z0-9]/g, "_");
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Adding Game...';
+    }
 
-    const existingIndex = games.findIndex(x => x.id === id);
-    if (existingIndex >= 0) {
-        games[existingIndex].name = name;
-        games[existingIndex].category = cat;
-        games[existingIndex].icon = icon;
-        games[existingIndex].banner_url = bannerUrl;
-        games[existingIndex].is_active = true;
-    } else {
-        games.push({
-            id,
-            name,
+    try {
+        const payload = {
+            name: name,
             category: cat,
-            icon,
-            is_active: true,
-            banner_url: bannerUrl
+            icon: icon,
+            banner_url: bannerUrl,
+            is_active: true
+        };
+
+        const res = await fetch("/api/admin/games", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${state.token}`
+            },
+            body: JSON.stringify(payload)
         });
-    }
 
-    saveDynamicGames(games);
+        if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (typeof playCyberSound === 'function') playCyberSound('success');
+            showToast(`🎮 Game "${name}" successfully registered in backend catalog!`, "success");
 
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`🎮 Added "${name}" with custom picture to Supported Games!`, "success");
+            if (form && typeof form.reset === 'function') form.reset();
+            if (typeof closeModal === 'function') closeModal('modal-add-game');
+            if (typeof clearGamePicture === 'function') clearGamePicture();
 
-    closeModal('modal-add-game');
-    clearGamePicture();
+            const nameInput = document.getElementById("add-game-name");
+            if (nameInput) nameInput.value = "";
 
-    const nameInput = document.getElementById("add-game-name");
-    if (nameInput) nameInput.value = "";
-
-    const adminContainer = document.getElementById("admin-tab-container");
-    if (adminContainer && adminContainer.innerHTML.includes("DYNAMIC GAMES CATALOG")) {
-        loadAdminCreateEventsTab();
-    }
-    if (typeof renderTournaments === 'function') {
-        renderTournaments('all');
+            await fetchGamesCatalog();
+            const adminContainer = document.getElementById("admin-tab-container");
+            if (adminContainer && (adminContainer.innerHTML.includes("CREATE &amp; DEPLOY") || adminContainer.innerHTML.includes("DYNAMIC GAMES CATALOG"))) {
+                await loadAdminCreateEventsTab();
+            }
+            if (typeof renderTournaments === 'function') {
+                renderTournaments('all');
+            }
+        } else {
+            const data = await res.json().catch(() => ({}));
+            let errMsg = data.detail || "Failed to add game.";
+            if (res.status === 400 && String(errMsg).includes("already exists")) {
+                errMsg = `Game with title or slug matching "${name}" already exists.`;
+            } else if (res.status === 403) {
+                errMsg = "Access Denied: Administrative privileges required.";
+            } else if (Array.isArray(data.detail)) {
+                errMsg = data.detail.map(d => d.msg || (d.loc ? d.loc.join('.') : '')).join(", ");
+            }
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(`⚠️ ${errMsg}`, "error");
+        }
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Network error while connecting to game management backend.", "error");
+    } finally {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origBtnHtml || '<i class="fa-solid fa-plus-circle"></i> Add to Supported Games';
+        }
     }
 }
 
-function handleAdminCreateGame(e) {
+async function handleAdminCreateGame(e) {
     if (e && e.preventDefault) e.preventDefault();
     if (typeof playCyberSound === 'function') playCyberSound('click');
-    const name = (document.getElementById("adm-newgame-name")?.value || "").trim();
-    const cat = document.getElementById("adm-newgame-cat")?.value || "Esports";
-    const icon = (document.getElementById("adm-newgame-icon")?.value || "").trim() || "🎮";
-    const banner = (document.getElementById("adm-newgame-banner")?.value || "").trim();
 
-    if (!name) {
-        showToast("Please enter game name", "error");
+    if (!isAdminUser() || !state.token) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Access Denied: Admin or Co-Admin privileges required to create games.", "error");
         return;
     }
 
-    const games = getDynamicGames();
-    const id = name.toLowerCase().replace(/[^a-z0-9]/g, "_");
-    const bannerUrl = banner || "https://images.unsplash.com/photo-1542751371-adc38448a05e?w=800&auto=format&fit=crop&q=80";
+    const form = e.target;
+    const submitBtn = (form && typeof form.querySelector === 'function') ? form.querySelector('button[type="submit"]') : null;
+    if (submitBtn && submitBtn.disabled) return;
 
-    const existingIndex = games.findIndex(x => x.id === id);
-    if (existingIndex >= 0) {
-        games[existingIndex].name = name;
-        games[existingIndex].category = cat;
-        games[existingIndex].icon = icon;
-        games[existingIndex].banner_url = bannerUrl;
-        games[existingIndex].is_active = true;
-    } else {
-        games.push({
-            id,
-            name,
-            category: cat,
-            icon,
-            is_active: true,
-            banner_url: bannerUrl
-        });
+    const name = (document.getElementById("adm-newgame-name")?.value || "").trim();
+    const cat = document.getElementById("adm-newgame-cat")?.value || "Esports";
+    const icon = (document.getElementById("adm-newgame-icon")?.value || "").trim() || "🎮";
+    const banner = (document.getElementById("adm-newgame-banner")?.value || "").trim() || "https://images.unsplash.com/photo-1542751371-adc38448a05e?w=800&auto=format&fit=crop&q=80";
+
+    if (!name || name.length < 2) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Please enter a game name (at least 2 characters).", "error");
+        return;
     }
-    saveDynamicGames(games);
 
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`🎮 Added "${name}" to Supported Games Catalog!`, "success");
-    loadAdminCreateEventsTab();
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Creating...';
+    }
+
+    try {
+        const payload = {
+            name: name,
+            category: cat,
+            icon: icon,
+            banner_url: banner,
+            is_active: true
+        };
+
+        const res = await fetch("/api/admin/games", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${state.token}`
+            },
+            body: JSON.stringify(payload)
+        });
+
+        if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (typeof playCyberSound === 'function') playCyberSound('success');
+            showToast(`🎮 Game "${name}" successfully registered in backend catalog!`, "success");
+
+            if (form && typeof form.reset === 'function') form.reset();
+            await fetchGamesCatalog();
+            await loadAdminCreateEventsTab();
+        } else {
+            const data = await res.json().catch(() => ({}));
+            let errMsg = data.detail || "Failed to create game.";
+            if (res.status === 400 && String(errMsg).includes("already exists")) {
+                errMsg = `Game with title or slug matching "${name}" already exists.`;
+            } else if (res.status === 403) {
+                errMsg = "Access Denied: Administrative privileges required.";
+            } else if (Array.isArray(data.detail)) {
+                errMsg = data.detail.map(d => d.msg || (d.loc ? d.loc.join('.') : '')).join(", ");
+            }
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(`⚠️ ${errMsg}`, "error");
+        }
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⚠️ Network error while connecting to game management backend.", "error");
+    } finally {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origBtnHtml || '<i class="fa-solid fa-plus-circle"></i> Add Game';
+        }
+    }
 }
 
 function deleteDynamicGame(gameId) {
@@ -8317,7 +9715,9 @@ async function loadAdminPaymentsTab() {
 
     const testAmt = 500;
     const testPayload = `upi://pay?pa=${upiId}&pn=${encodeURIComponent(payeeName)}&am=${testAmt}&cu=INR&tn=${encodeURIComponent('Test Arena Payment')}`;
-    const qrCodeUrl = payConfig.custom_qr_url || `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(testPayload)}`;
+    const qrCodeUrl = (IS_PREVIEW_OR_UNKNOWN) 
+        ? NEUTRAL_QR_DATA_URI 
+        : (payConfig.custom_qr_url || `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(testPayload)}`);
 
     container.innerHTML = `
         <div class="space-y-6 animate-in fade-in duration-300">
@@ -8628,24 +10028,29 @@ async function loadAdminPaymentsTab() {
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div class="space-y-1.5">
-                                <label class="font-bold text-gray-300">Razorpay Key ID</label>
+                                <label class="font-bold text-gray-300">Razorpay Key ID (Public Client Key)</label>
                                 <input type="text" id="adm-rzp-key" value="${payConfig.razorpay_key_id || ''}" placeholder="rzp_live_..." class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3.5 py-2.5 text-xs text-cyan-300 font-mono focus:outline-none focus:border-violet-400">
+                                <p class="text-[10px] text-gray-400">Public gateway client identifier used by checkout widgets.</p>
                             </div>
                             <div class="space-y-1.5">
-                                <label class="font-bold text-gray-300">Razorpay Key Secret</label>
-                                <input type="password" id="adm-rzp-secret" value="${payConfig.razorpay_key_secret || ''}" placeholder="Key Secret" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3.5 py-2.5 text-xs text-gray-200 font-mono focus:outline-none focus:border-violet-400">
+                                <label class="font-bold text-gray-300">Cashfree App ID (Public Client App ID)</label>
+                                <input type="text" id="adm-cf-app" value="${payConfig.cashfree_app_id || ''}" placeholder="cf_live_app_..." class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3.5 py-2.5 text-xs text-cyan-300 font-mono focus:outline-none focus:border-violet-400">
+                                <p class="text-[10px] text-gray-400">Public application identifier for Cashfree SDK initialization.</p>
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <div class="space-y-1.5">
-                                <label class="font-bold text-gray-300">Cashfree App ID</label>
-                                <input type="text" id="adm-cf-app" value="${payConfig.cashfree_app_id || ''}" placeholder="cf_live_app_..." class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3.5 py-2.5 text-xs text-cyan-300 font-mono focus:outline-none focus:border-violet-400">
+                        <!-- Private Gateway Secrets: Server-Vaulted Status Card -->
+                        <div class="p-4 rounded-xl bg-cyber-card/60 border border-cyber-border space-y-2">
+                            <div class="flex items-center justify-between">
+                                <div class="flex items-center gap-2">
+                                    <i class="fa-solid fa-shield-halved text-green-400"></i>
+                                    <span class="font-bold text-gray-200 text-xs">Private Gateway API Secrets</span>
+                                </div>
+                                <span class="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-green-500/20 text-green-300 border border-green-500/40">SERVER VAULTED</span>
                             </div>
-                            <div class="space-y-1.5">
-                                <label class="font-bold text-gray-300">Cashfree Secret Key</label>
-                                <input type="password" id="adm-cf-secret" value="${payConfig.cashfree_secret_key || ''}" placeholder="Secret Key" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3.5 py-2.5 text-xs text-gray-200 font-mono focus:outline-none focus:border-violet-400">
-                            </div>
+                            <p class="text-[11px] text-gray-400 leading-relaxed">
+                                Under security protocol Stage 5B.1, private gateway secrets (<code class="text-cyan-400 font-mono">RAZORPAY_KEY_SECRET</code>, <code class="text-cyan-400 font-mono">CASHFREE_SECRET_KEY</code>) and webhook signature secrets are managed exclusively through secure server-side environment variables. Private API credentials are never stored, exposed, or retrieved in browser storage.
+                            </p>
                         </div>
 
                         <div class="space-y-1.5">
@@ -8670,7 +10075,7 @@ async function loadAdminPaymentsTab() {
 
                         <div class="pt-2">
                             <button type="submit" class="w-full py-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-pink-600 text-white font-black text-xs hover:brightness-110 transition-all glow-violet btn-sweep flex items-center justify-center gap-2 cursor-pointer shadow-xl">
-                                <i class="fa-solid fa-key"></i> Save Gateway API Credentials
+                                <i class="fa-solid fa-floppy-disk"></i> Save Gateway Preferences
                             </button>
                         </div>
                     </form>
@@ -8751,7 +10156,9 @@ function updateAdminUpiPreview() {
     const payload = `upi://pay?pa=${upi}&pn=${encodeURIComponent(name)}&am=500&cu=INR&tn=${encodeURIComponent('Test Arena Payment')}`;
 
     if (qrImg) {
-        qrImg.src = customQr || `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(payload)}`;
+        qrImg.src = (IS_PREVIEW_OR_UNKNOWN) 
+            ? NEUTRAL_QR_DATA_URI 
+            : (customQr || `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(payload)}`);
     }
     if (payeeLabel) payeeLabel.innerText = name;
     if (upiLabel) upiLabel.innerText = upi;
@@ -8839,23 +10246,19 @@ function handleSaveGatewayConfig(e) {
     const activeGw = document.getElementById('adm-gw-active')?.value || "RAZORPAY";
     const gwEnv = document.getElementById('adm-gw-env')?.value || "LIVE";
     const rzpKey = (document.getElementById('adm-rzp-key')?.value || "").trim();
-    const rzpSecret = (document.getElementById('adm-rzp-secret')?.value || "").trim();
     const cfApp = (document.getElementById('adm-cf-app')?.value || "").trim();
-    const cfSecret = (document.getElementById('adm-cf-secret')?.value || "").trim();
     const autoRec = Boolean(document.getElementById('adm-auto-reconcile')?.checked);
 
     savePaymentConfig({
         active_gateway: activeGw,
         gateway_environment: gwEnv,
         razorpay_key_id: rzpKey,
-        razorpay_key_secret: rzpSecret,
         cashfree_app_id: cfApp,
-        cashfree_secret_key: cfSecret,
         auto_reconcile: autoRec
     });
 
     if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`💳 Payment Gateway configured: Active rail set to ${activeGw} (${gwEnv})!`, "success");
+    showToast(`💳 Gateway settings updated: Rail set to ${activeGw} (${gwEnv}). Private API secrets remain vaulted server-side.`, "success");
     loadAdminPaymentsTab();
 }
 window.handleSaveGatewayConfig = handleSaveGatewayConfig;
@@ -9507,15 +10910,10 @@ function scrollToTopSmooth() {
 // ==========================================
 
 async function loadHomepageSections() {
-    const isAdmin = isAdminUser();
+    // Keep admin banners suppressed from public gamer homepage to avoid clutter
     document.querySelectorAll('.admin-only-banner').forEach(b => {
-        if (isAdmin) {
-            b.classList.remove('hidden');
-            b.style.display = 'flex';
-        } else {
-            b.classList.add('hidden');
-            b.style.display = 'none';
-        }
+        b.classList.add('hidden');
+        b.style.display = 'none';
     });
 
     let sections = null;
@@ -10018,7 +11416,7 @@ async function loadAdminRolesTab() {
                 <!-- Gamers Promotion Table / Cards -->
                 <div class="space-y-3" id="gamer-role-cards-container">
                     ${gamers.map(g => {
-                        const isTargetWolfy = (g.username || '').toLowerCase() === ((state.user && state.user.username) ? state.user.username.toLowerCase() : 'admin') || (g.role || '').toUpperCase() === 'ADMIN';
+                        const isTargetWolfy = (g.role || '').toUpperCase() === 'ADMIN' || (g.role || '').toUpperCase() === 'SUPERADMIN';
                         const currentRole = (g.role || 'PLAYER').toUpperCase();
                         const rMeta = findRoleMetadata(currentRole);
                         const bCls = colorBadgeMap[rMeta.badge_color] || colorBadgeMap.cyan;
@@ -10437,7 +11835,7 @@ async function loadAdminUsersTab() {
                         role: rg.role || "PLAYER",
                         custom_title: rg.custom_title || null,
                         elo_rating: rg.elo_rating || 1200,
-                        nexus_coins: rg.nexus_coins || 2450,
+                        nexus_coins: rg.nexus_coins ?? 0,
                         wallet_balance: rg.wallet_balance || 0.0,
                         status: rg.status || "ACTIVE",
                         phone_verified: rg.phone_verified || 0,
@@ -10899,13 +12297,13 @@ function renderAdminUsersDirectoryRows(gamers, allRoles, isMain) {
     }
 
     return gamers.map(u => {
-        const isWolfy = (u.username || '').toLowerCase() === (state.user ? state.user.username.toLowerCase() : 'admin') || (u.role || '').toUpperCase() === 'ADMIN';
+        const isWolfy = (u.role || '').toUpperCase() === 'ADMIN' || (u.role || '').toUpperCase() === 'SUPERADMIN';
         const role = (u.role || 'PLAYER').toUpperCase();
         const roleColor = getRoleBadgeClass(role);
         const status = (u.status || 'ACTIVE').toUpperCase();
         const isSuspended = status === 'SUSPENDED';
         const balance = typeof u.wallet_balance === 'number' ? u.wallet_balance : 0.0;
-        const coins = u.nexus_coins != null ? u.nexus_coins : 2450;
+        const coins = u.nexus_coins != null ? u.nexus_coins : 0;
         const elo = u.elo_rating || 1200;
         const joinDate = formatUserJoinDate(u.created_at);
 
@@ -11079,14 +12477,13 @@ function filterAdminUsersDirectory() {
             } else if (sortBy === "username_asc") {
                 return (a.getAttribute("data-username") || "").localeCompare(b.getAttribute("data-username") || "");
             } else {
-                // Default: Executive ranks (Wolfy, ADMIN, CO_ADMIN, others)
+                // Default: Executive ranks (ADMIN, SUPERADMIN, CO_ADMIN, others)
                 const rA = a.getAttribute("data-role") || "";
                 const rB = b.getAttribute("data-role") || "";
                 const uA = a.getAttribute("data-username") || "";
                 const uB = b.getAttribute("data-username") || "";
-                const masterU = (state.user && state.user.username) ? state.user.username.toLowerCase() : "admin";
-                if (uA === masterU || uA === "admin" || uA === "wolfy") return -1;
-                if (uB === masterU || uB === "admin" || uB === "wolfy") return 1;
+                if (rA === "ADMIN" || rA === "SUPERADMIN") return -1;
+                if (rB === "ADMIN" || rB === "SUPERADMIN") return 1;
                 const score = r => (r === "ADMIN" ? 1 : (r === "CO_ADMIN" ? 2 : (r === "MODERATOR" ? 3 : 4)));
                 return score(rA) - score(rB);
             }
@@ -11250,7 +12647,7 @@ function exportUsersDirectoryCSV() {
         `"${g.status || 'ACTIVE'}"`,
         g.elo_rating || 1200,
         g.wallet_balance || 0,
-        g.nexus_coins != null ? g.nexus_coins : 2450,
+        g.nexus_coins != null ? g.nexus_coins : 0,
         g.two_factor_enabled ? "Yes" : "No",
         `"${g.created_at || ''}"`
     ]);
@@ -11285,9 +12682,7 @@ async function loadAdminSecurityTab() {
             bindings = {
                 bound_email: data.bound_email,
                 bound_phone: data.bound_phone,
-                two_factor_secret: data.totp_secret || bindings.two_factor_secret,
                 two_factor_enabled: data.two_factor_enabled,
-                recovery_codes: data.recovery_codes || bindings.recovery_codes,
                 qr_code: data.qr_code
             };
             saveAdminSecurityBindings(bindings);
@@ -11295,8 +12690,51 @@ async function loadAdminSecurityTab() {
     } catch (e) {}
 
     const currentAdmin = (state.user && state.user.username) ? state.user.username : "Administrator";
-    const totpUri = `otpauth://totp/NexusArena:${encodeURIComponent(currentAdmin)}?secret=${bindings.two_factor_secret}&issuer=NexusArena`;
-    const qrSrc = bindings.qr_code || `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(totpUri)}`;
+    const boundEmailDisplay = (bindings && bindings.bound_email) ? bindings.bound_email : "None Configured";
+    const boundPhoneDisplay = (bindings && bindings.bound_phone) ? bindings.bound_phone : "None Configured";
+    const safeSecretDisplay = (bindings && bindings.two_factor_secret && bindings.two_factor_secret !== "undefined")
+        ? bindings.two_factor_secret
+        : "●●●●●●●●●●●●●●●● (VAULTED)";
+    const qrSrc = (bindings && bindings.qr_code)
+        ? bindings.qr_code
+        : `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="%230b0e14"/><text x="50%" y="45%" text-anchor="middle" fill="%23f59e0b" font-family="monospace" font-size="12" font-weight="bold">VAULTED</text><text x="50%" y="60%" text-anchor="middle" fill="%2394a3b8" font-family="monospace" font-size="9">ENROLLMENT ACTIVE</text></svg>`;
+
+    // Emergency recovery codes: check in-memory array first, never call .map on undefined or non-array
+    const activeRecoveryCodes = (Array.isArray(window._latestGeneratedEmergencyCodes) && window._latestGeneratedEmergencyCodes.length > 0)
+        ? window._latestGeneratedEmergencyCodes
+        : (Array.isArray(bindings && bindings.recovery_codes) && bindings.recovery_codes.length > 0)
+            ? bindings.recovery_codes
+            : null;
+
+    let recoveryKeysGridHtml = "";
+    if (activeRecoveryCodes && activeRecoveryCodes.length > 0) {
+        recoveryKeysGridHtml = `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-xs text-amber-300">
+                ${activeRecoveryCodes.map((k, idx) => `
+                    <div class="p-2.5 rounded-xl bg-cyber-card border border-cyber-border flex items-center justify-between">
+                        <span class="text-[10px] text-gray-500 font-bold">#0${idx + 1}</span>
+                        <span class="font-bold select-all tracking-wider">${k}</span>
+                    </div>
+                `).join('')}
+            </div>
+            <div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center gap-2 text-[11px] text-amber-300">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <span>These keys are held in temporary memory for download. Save them now; they will not be shown again once you navigate away or close this session.</span>
+            </div>
+        `;
+    } else {
+        recoveryKeysGridHtml = `
+            <div class="p-5 rounded-xl bg-cyber-card border border-cyber-border/70 text-center space-y-2">
+                <div class="w-10 h-10 mx-auto rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                    <i class="fa-solid fa-shield-halved text-base"></i>
+                </div>
+                <p class="text-xs text-gray-300 font-bold font-orbitron">Emergency Keys Encrypted &amp; Vaulted</p>
+                <p class="text-[11px] text-gray-400 max-w-sm mx-auto leading-relaxed">
+                    Emergency recovery keys are stored as one-way cryptographic hashes (Argon2id) on the server and cannot be viewed after generation. Click <strong class="text-amber-400">Rotate Keys</strong> below to generate and save a fresh set.
+                </p>
+            </div>
+        `;
+    }
 
     container.innerHTML = `
         <div class="space-y-6">
@@ -11330,7 +12768,7 @@ async function loadAdminSecurityTab() {
                         </div>
                         <div>
                             <span class="text-[10px] text-gray-400 font-bold block uppercase">Bound Master Email</span>
-                            <span class="text-xs font-mono font-bold text-gray-200">${bindings.bound_email}</span>
+                            <span class="text-xs font-mono font-bold text-gray-200">${boundEmailDisplay}</span>
                         </div>
                     </div>
                     <div class="p-3 rounded-xl bg-cyber-card/80 border border-cyber-border/70 flex items-center gap-3">
@@ -11339,7 +12777,7 @@ async function loadAdminSecurityTab() {
                         </div>
                         <div>
                             <span class="text-[10px] text-gray-400 font-bold block uppercase">Bound Master Phone</span>
-                            <span class="text-xs font-mono font-bold text-gray-200">${bindings.bound_phone}</span>
+                            <span class="text-xs font-mono font-bold text-gray-200">${boundPhoneDisplay}</span>
                         </div>
                     </div>
                     <div class="p-3 rounded-xl bg-cyber-card/80 border border-amber-500/40 flex items-center gap-3">
@@ -11378,7 +12816,7 @@ async function loadAdminSecurityTab() {
                         <div class="space-y-2 text-left w-full">
                             <span class="text-[10px] text-gray-400 uppercase font-bold tracking-wider block">Manual Secret Key</span>
                             <code class="block font-mono text-xs text-amber-300 bg-cyber-dark p-2.5 rounded-xl border border-cyber-border select-all break-all font-bold">
-                                ${bindings.two_factor_secret}
+                                ${safeSecretDisplay}
                             </code>
                             <button onclick="copy2FASecretKey()" class="px-3 py-1.5 rounded-xl bg-cyber-dark border border-cyber-border hover:border-amber-400 text-xs text-gray-300 hover:text-white flex items-center gap-1.5 cursor-pointer transition-all">
                                 <i class="fa-solid fa-copy text-amber-400"></i> Copy Secret Key
@@ -11418,15 +12856,8 @@ async function loadAdminSecurityTab() {
                             </button>
                         </div>
 
-                        <!-- 5 Keys Grid -->
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-xs text-amber-300">
-                            ${bindings.recovery_codes.map((k, idx) => `
-                                <div class="p-2.5 rounded-xl bg-cyber-card border border-cyber-border flex items-center justify-between">
-                                    <span class="text-[10px] text-gray-500 font-bold">#0${idx + 1}</span>
-                                    <span class="font-bold select-all tracking-wider">${k}</span>
-                                </div>
-                            `).join('')}
-                        </div>
+                        <!-- Recovery Keys Grid / Vaulted Placeholder -->
+                        ${recoveryKeysGridHtml}
 
                         <div class="flex items-center justify-between pt-2">
                             <span class="text-[10px] text-gray-400 font-mono">Stored in encrypted platform vault.</span>
@@ -11604,7 +13035,7 @@ async function saveAdminContactBindings(e) {
     bindings.bound_phone = phone;
     saveAdminSecurityBindings(bindings);
 
-    if (state.user && (state.user.username.toLowerCase() === "wolfy" || state.user.role === "ADMIN")) {
+    if (state.user && (state.user.role === "ADMIN" || state.user.role === "SUPERADMIN")) {
         state.user.email = email;
         state.user.phone = phone;
         state.user.phone_number = phone;
@@ -11623,26 +13054,46 @@ async function regenerateEmergencyCodes() {
         return;
     }
 
+    const stepUpInput = prompt("Step-Up Authentication Required:\nPlease enter your administrator password OR current 6-digit Authenticator code to authorize key rotation:");
+    if (!stepUpInput || !stepUpInput.trim()) {
+        showToast("Key rotation cancelled: Step-up authentication required.", "warning");
+        return;
+    }
+    const trimmedInput = stepUpInput.trim();
+    const reqBody = {};
+    if (/^\d{6}$/.test(trimmedInput)) {
+        reqBody.totp_code = trimmedInput;
+    } else {
+        reqBody.current_password = trimmedInput;
+    }
+
     let bindings = getAdminSecurityBindings();
-    const newCodes = [
-        `NEXUS-SEC-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`,
-        `NEXUS-SEC-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`,
-        `NEXUS-SEC-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`,
-        `NEXUS-SEC-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`,
-        `NEXUS-SEC-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`
-    ];
-
     try {
-        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
-        await fetch("/api/admin/security/generate-emergency-codes", { method: "POST", headers });
-    } catch (e) {}
-
-    bindings.recovery_codes = newCodes;
-    saveAdminSecurityBindings(bindings);
-
-    playCyberSound('success');
-    showToast("✓ 5 New Emergency Master Recovery Keys generated! Please download them.", "success");
-    loadAdminSecurityTab();
+        const headers = { "Content-Type": "application/json" };
+        if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+        const res = await fetch("/api/admin/security/generate-emergency-codes", {
+            method: "POST",
+            headers,
+            body: JSON.stringify(reqBody)
+        });
+        if (res.ok) {
+            const data = await res.json();
+            // SECURITY: Store codes strictly in memory for immediate display/download; NEVER in localStorage
+            window._latestGeneratedEmergencyCodes = data.recovery_codes || [];
+            saveAdminSecurityBindings(bindings);
+            playCyberSound('success');
+            showToast("✓ 10 New Emergency Master Recovery Keys generated! Please download them.", "success");
+            loadAdminSecurityTab();
+            return;
+        } else {
+            const errData = await res.json().catch(() => ({}));
+            showToast(errData.detail || "Failed to generate emergency codes.", "error");
+            return;
+        }
+    } catch (e) {
+        showToast("Network error generating emergency codes.", "error");
+        return;
+    }
 }
 
 // ==========================================
@@ -12330,7 +13781,7 @@ function setupUserSessionWatcher(userId) {
         activeSessionPointerWatcher = (snapshot) => {
             const data = snapshot.val();
             if (!data) return;
-            const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.username === 'admin');
+            const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
             if (isMasterAdmin) return; // Master Admin is immune
             if (data.active_session_id && data.active_session_id !== curSessId && state.user && !isAutoLoggingOut) {
                 console.warn("⚠️ [Security] Concurrent active login detected! Remote device:", data.device_name);
@@ -12390,7 +13841,7 @@ function startActiveSessionGuard() {
 
 function verifyActiveSessionIntegrity() {
     if (!state.user || isAutoLoggingOut) return;
-    const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.username === 'admin');
+    const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
     if (isMasterAdmin) return; // Master Admin is immune to concurrent session lockouts
     const userId = state.user.id || state.user.username;
     if (!userId) return;
@@ -12407,7 +13858,7 @@ function verifyActiveSessionIntegrity() {
             if (owner.deviceName) devName = owner.deviceName;
         } catch (e) {}
 
-        console.warn("⚠️ [Security] verifyActiveSessionIntegrity: active session mismatch! Current:", curSessId, "Active:", activeSessId);
+        console.warn("⚠️ [Security] verifyActiveSessionIntegrity: active session mismatch detected.");
         showConcurrentLoginBlockedModal(devName);
         performAutoLogout(
             "CONCURRENT_LOGIN_PROHIBITED",
@@ -12679,11 +14130,11 @@ function executeSessionTermination() {
 }
 
 // isAutoLoggingOut already declared at line 11887
-function performAutoLogout(reason = "INACTIVITY", customMessage = null, supersedingDeviceName = null) {
+async function performAutoLogout(reason = "INACTIVITY", customMessage = null, supersedingDeviceName = null) {
     if (isAutoLoggingOut) return;
-    const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.username === 'admin');
+    const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
     if (isMasterAdmin && reason !== "USER_LOGOUT") {
-        console.warn(`🛡️ [Master Admin] Suppressed auto-logout attempt (Reason: ${reason})`);
+        console.warn(`⚠️ [Master Admin] Suppressed auto-logout attempt (Reason: ${reason})`);
         return;
     }
     isAutoLoggingOut = true;
@@ -12692,11 +14143,19 @@ function performAutoLogout(reason = "INACTIVITY", customMessage = null, supersed
 
     if (typeof playCyberSound === 'function') playCyberSound('error');
 
-    // 1. Clear session and credentials
+    // 1. Capture authentication state before clearing storage
+    const wasAuthenticated = !!(state && state.user);
+    const existingToken = (state && state.token) || localStorage.getItem("nexus_token");
+
+    // 2. Clear local browser authentication state immediately when logout is initiated
     localStorage.removeItem("nexus_user");
     localStorage.removeItem("nexus_token");
     localStorage.removeItem("nexus_last_activity");
     sessionStorage.removeItem("nexus_active_session");
+
+    if (typeof clearSensitive2FAState === 'function') {
+        clearSensitive2FAState();
+    }
 
     state.user = null;
     state.token = null;
@@ -12709,7 +14168,43 @@ function performAutoLogout(reason = "INACTIVITY", customMessage = null, supersed
         document.documentElement.classList.remove("arena-session-active");
     } catch (e) {}
 
-    // 2. Close any open modals
+    // 3. Dispatch server-side logout request if user was authenticated
+    // Avoid unnecessary requests for unauthenticated, already-expired, or multi-tab sessions
+    let serverRevocationConfirmed = false;
+    let serverRevocationAttempted = false;
+
+    if (wasAuthenticated && reason !== "TOKEN_EXPIRED" && reason !== "MULTI_TAB_LOGOUT") {
+        serverRevocationAttempted = true;
+        try {
+            const headers = { "Content-Type": "application/json" };
+            if (existingToken && existingToken !== "persistent_session_token") {
+                headers["Authorization"] = `Bearer ${existingToken}`;
+            }
+            const resp = await fetch("/api/auth/logout", {
+                method: "POST",
+                headers: headers,
+                credentials: "include"
+            });
+            if (resp.status === 200) {
+                try {
+                    const data = await resp.json();
+                    if (data && data.revoked === true) {
+                        serverRevocationConfirmed = true;
+                    }
+                } catch (jsonErr) {
+                    serverRevocationConfirmed = false;
+                }
+            } else {
+                serverRevocationConfirmed = false;
+                console.warn(`[Logout] Server-side revocation returned status ${resp.status}`);
+            }
+        } catch (netErr) {
+            serverRevocationConfirmed = false;
+            console.warn("[Logout] Server-side logout endpoint unavailable:", netErr.message || "Network error");
+        }
+    }
+
+    // 4. Close any open modals
     if (typeof closeAnyOpenModal === 'function') closeAnyOpenModal();
     const exitModal = document.getElementById("modal-exit-confirm");
     if (exitModal) {
@@ -12723,19 +14218,19 @@ function performAutoLogout(reason = "INACTIVITY", customMessage = null, supersed
     }
     document.body.style.overflow = "";
 
-    // 3. Close side drawer
+    // 5. Close side drawer
     if (typeof toggleSideMenu === 'function') toggleSideMenu(false);
 
-    // 4. Update Header Profile UI
+    // 6. Update Header Profile UI
     if (typeof updateHeaderProfile === 'function') updateHeaderProfile();
 
-    // 5. Display appropriate explanation
+    // 7. Display appropriate explanation
     let msg = customMessage;
     if (!msg) {
         if (reason === "INACTIVITY") {
-            msg = "⏱️ Auto-Logged Out: Session expired due to 15 minutes of inactivity.";
+            msg = "⌛ Auto-Logged Out: Session expired due to 15 minutes of inactivity.";
         } else if (reason === "CONCURRENT_LOGIN_PROHIBITED") {
-            msg = "🔒 Two active logins are prohibited. Your session was terminated because this account was signed in on another device.";
+            msg = "🚫 Two active logins are prohibited. Your session was terminated because this account was signed in on another device.";
         } else if (reason === "SESSION_REVOKED") {
             msg = "🔒 Session Terminated: Your session on this device was terminated remotely.";
         } else if (reason === "BROWSER_CLOSED") {
@@ -12743,17 +14238,33 @@ function performAutoLogout(reason = "INACTIVITY", customMessage = null, supersed
         } else if (reason === "TOKEN_EXPIRED") {
             msg = "🔒 Security Token Expired: Please log in again.";
         } else if (reason === "MULTI_TAB_LOGOUT") {
-            msg = "ℹ️ You have signed out from another tab or window.";
+            msg = "🚪 You have signed out from another tab or window.";
         } else {
-            msg = "🔒 Session terminated for security reasons. Please sign in again.";
+            msg = "🔒 Session terminated. Returning to Gateway.";
         }
     }
-    showToast(msg, "info");
 
-    // 6. Return to Gateway Landing Page
+    // Report server-side revocation status accurately
+    if (reason === "USER_LOGOUT") {
+        if (serverRevocationConfirmed) {
+            msg = "✅ Signed out. Session revoked on server. Returning to Nexus Gaming Gateway.";
+        } else if (serverRevocationAttempted) {
+            msg = "⚠️ Signed out locally. Server-side session revocation could not be confirmed.";
+        }
+    } else if (reason === "INACTIVITY") {
+        if (serverRevocationConfirmed) {
+            msg = "⌛ Auto-Logged Out: Session expired and revoked on server due to 15 minutes of inactivity.";
+        } else if (serverRevocationAttempted) {
+            msg = "⌛ Auto-Logged Out: Session expired locally due to 15 minutes of inactivity (server revocation unconfirmed).";
+        }
+    }
+
+    showToast(msg, serverRevocationConfirmed ? "success" : (serverRevocationAttempted ? "warning" : "info"));
+
+    // 8. Return to Gateway Landing Page
     if (typeof showLandingGateway === 'function') showLandingGateway();
 
-    // 7. Show dedicated modal if concurrent login was prohibited
+    // 9. Show dedicated modal if concurrent login was prohibited
     if (reason === "CONCURRENT_LOGIN_PROHIBITED") {
         setTimeout(() => {
             showConcurrentLoginBlockedModal(supersedingDeviceName || "Another Device");
@@ -12860,7 +14371,7 @@ window.addEventListener('storage', (e) => {
 
         const response = await originalFetch.apply(this, args);
         if (response.status === 401 && state.user && !isAutoLoggingOut) {
-            const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.username === 'admin');
+            const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
             if (isMasterAdmin) {
                 console.warn("⚠️ [Auth] 401 response on endpoint for admin:", url);
                 return response; // Master Admin is never booted out by background 401s
@@ -13574,7 +15085,7 @@ async function submitUserFeedback() {
     } catch (e) {}
 
     // Reward user with +50 Nexus Coins
-    state.nexusCoins = (state.nexusCoins || 2450) + 50;
+    state.nexusCoins = (state.nexusCoins ?? 0) + 50;
     updateHeaderProfile();
     closeModal("modal-feedback");
     if (descEl) descEl.value = "";
@@ -13745,7 +15256,10 @@ function updateMooGoldUserBanner() {
     if (!banner) return;
 
     if (state.user && !state.user.isGuest && state.user.username) {
-        const bal = state.walletBalance || 0;
+        let balDisplay = "Unavailable";
+        if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && state.walletBalance !== undefined && !isNaN(state.walletBalance)) {
+            balDisplay = `₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
+        }
         banner.innerHTML = `
             <div class="flex items-center gap-3">
                 <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center text-lg flex-shrink-0">
@@ -13758,7 +15272,7 @@ function updateMooGoldUserBanner() {
                         <span class="px-2 py-0.2 rounded-full text-[9px] font-mono font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">VERIFIED</span>
                     </div>
                     <div class="text-[11px] text-gray-400 font-mono mt-0.5">
-                        In-Game Direct Delivery Ready &bull; Available Vault Cash: <strong class="text-emerald-400 font-bold">₹${bal.toLocaleString('en-IN')}</strong>
+                        In-Game Direct Delivery Ready &bull; Available Vault Cash: <strong class="text-emerald-400 font-bold">${balDisplay}</strong>
                     </div>
                 </div>
             </div>
@@ -14194,6 +15708,10 @@ window.copyRoomCredential = copyRoomCredential;
 // ========================================== 
 
 function loginWithGoogle() {
+    if (IS_PREVIEW_OR_UNKNOWN) {
+        showToast("⚠️ Authentication is disabled in preview mode.", "warning");
+        return;
+    }
     if (typeof playCyberSound === "function") playCyberSound("click");
     showToast("Connecting to Google Authentication...", "info");
 
@@ -14288,104 +15806,122 @@ function loginWithGoogle() {
     }
 }
 
-async function handleGoogleAuthSuccess(googleUser) {
-    const email = (googleUser.email || "").trim();
-    const displayName = (googleUser.displayName || (email ? email.split("@")[0] : "Google Gamer")).trim();
-    const username = displayName.replace(/[^a-zA-Z0-9_]/g, "").slice(0, 15) || ("Gamer" + Math.floor(1000 + Math.random() * 9000));
-    const avatarUrl = googleUser.photoURL || ("https://api.dicebear.com/7.x/bottts/svg?seed=" + username);
-    const uid = googleUser.uid || ("g_" + Date.now());
-    const role = "PLAYER";
+async function handleGoogleAuthSuccess(googleUser, twoFactorCode = null) {
+    if (!googleUser || !googleUser.idToken) {
+        window._pendingGoogleAuth = null;
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Google authentication token missing. Please sign in again.", "error");
+        return false;
+    }
+
     const keepLoggedIn = googleUser.keepLoggedIn !== undefined ? Boolean(googleUser.keepLoggedIn) : true;
+    const clean2FACode = twoFactorCode ? String(twoFactorCode).trim() : null;
 
-    let registeredUsers = [];
-    try {
-        registeredUsers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-    } catch (e) {
-        registeredUsers = [];
-    }
-
-    let existing = registeredUsers.find(u => (u.email && u.email.toLowerCase() === email.toLowerCase()) || (u.google_id && u.google_id === uid));
-
-    let userSessionData;
-    if (existing) {
-        userSessionData = {
-            ...existing,
-            avatar_url: existing.avatar_url || avatarUrl,
-            is_google_auth: true
-        };
-    } else {
-        userSessionData = {
-            id: uid,
-            google_id: uid,
-            username: username,
-            email: email,
-            phone: "+91 98765" + Math.floor(10000 + Math.random() * 90000),
-            role: role,
-            is_guest: false,
-            is_google_auth: true,
-            wallet_balance: 0.00,
-            nexus_coins: 100,
-            elo_rating: 1200,
-            rank_tier: "BRONZE_RECRUIT",
-            daily_streak: 1,
-            referral_code: (username.toUpperCase().slice(0, 6) + "_GGL"),
-            avatar_url: avatarUrl,
-            created_at: new Date().toISOString()
-        };
-        registeredUsers.push(userSessionData);
-        try {
-            localStorage.setItem("nexus_registered_gamers", JSON.stringify(registeredUsers));
-        } catch(e) {}
-    }
-
-    state.user = userSessionData;
-    state.walletBalance = userSessionData.wallet_balance || 0.00;
-    state.nexusCoins = userSessionData.nexus_coins || 100;
-    state.dailyStreak = userSessionData.daily_streak || 1;
-    state.referralCode = userSessionData.referral_code;
-    // Sync with backend SQLite database and retrieve genuine cryptographically signed JWT
     try {
         const res = await fetch("/api/auth/google", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                email: email,
-                display_name: displayName,
-                photo_url: avatarUrl,
-                uid: uid,
-                id_token: googleUser.idToken || null
+                id_token: googleUser.idToken,
+                two_factor_code: clean2FACode
             })
         });
-        if (res.ok) {
-            const data = await res.json();
-            if (data.token) {
-                state.token = data.token;
+
+        const data = await res.json().catch(() => ({}));
+
+        if (!res.ok) {
+            window._pendingGoogleAuth = null;
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            let errMsg = data.detail || "Google authentication failed. Access denied.";
+            if (res.status === 403) {
+                errMsg = data.detail || "Access denied: Administrative accounts cannot authenticate via Google OAuth.";
+            } else if (res.status === 409) {
+                errMsg = data.detail || "An account with this email already exists. Automatic Google linking is disabled. Please log in with your account password.";
+            } else if (res.status === 429) {
+                errMsg = data.detail || "Too many failed attempts. Account or client temporarily locked.";
             }
-            if (data.user) {
-                userSessionData = { ...userSessionData, ...data.user };
-            }
+            showToast("❌ " + errMsg, "error");
+            return false;
         }
-    } catch (e) {
-        console.warn("[Google Auth] Backend sync notice:", e);
+
+        // Handle MFA Challenge
+        if (data.status === "2FA_REQUIRED") {
+            window._pendingGoogleAuth = googleUser;
+
+            const modalBox = document.getElementById("login-2fa-container");
+            if (modalBox) modalBox.classList.remove("hidden");
+            const landingBox = document.getElementById("landing-login-2fa-container");
+            if (landingBox) landingBox.classList.remove("hidden");
+
+            const labelEl = document.getElementById("login-2fa-label");
+            const inputEl = document.getElementById("login-2fa-code") || document.getElementById("landing-login-2fa-code");
+            const resendBtn = document.getElementById("btn-resend-login-2fa");
+            if (resendBtn) resendBtn.classList.add("hidden");
+
+            if (labelEl) {
+                labelEl.innerHTML = `<i class="fa-solid fa-shield-halved text-cyan-400"></i> Google Authenticator 2FA Verification`;
+            }
+            if (inputEl) {
+                inputEl.placeholder = "Enter 6-digit Authenticator code";
+                inputEl.focus();
+            }
+
+            if (typeof playCyberSound === 'function') playCyberSound('warning');
+            showToast("🔐 " + (data.message || "Two-Factor Authentication required. Enter your 6-digit code."), "info");
+            return false;
+        }
+
+        // Genuine server-issued authentication session
+        if (data.status === "SUCCESS" && data.token && data.user) {
+            window._pendingGoogleAuth = null;
+            state.token = data.token;
+            state.user = data.user;
+            if (data.user.wallet_balance !== undefined && data.user.wallet_balance !== null) {
+                state.walletBalance = Number(data.user.wallet_balance);
+                state.walletBalanceStatus = 'verified';
+            } else {
+                state.walletBalance = null;
+                state.walletBalanceStatus = 'unavailable';
+            }
+            if (data.user.nexus_coins !== undefined && data.user.nexus_coins !== null) {
+                state.nexusCoins = Number(data.user.nexus_coins);
+                state.nexusCoinsStatus = 'verified';
+            } else {
+                state.nexusCoins = null;
+                state.nexusCoinsStatus = 'unavailable';
+            }
+            state.dailyStreak = data.user.daily_streak || 1;
+            state.referralCode = data.user.referral_code;
+
+            saveUserAuthSession(data.user, data.token, keepLoggedIn, data.user.email);
+
+            const lm = document.getElementById("modal-login");
+            if (lm) {
+                delete lm.dataset.gatekeeper;
+                const cb = document.getElementById("modal-login-close-btn");
+                if (cb) cb.style.display = "";
+                closeModal("modal-login");
+            }
+
+            enterArenaApp(true);
+            if (typeof playCyberSound === "function") playCyberSound("success");
+            updateHeaderProfile();
+            loadTransactions();
+            showToast(`✓ Welcome, ${data.user.username}! Authenticated via Google.`, "success");
+            return true;
+        }
+
+        // Unrecognized server payload fails closed
+        window._pendingGoogleAuth = null;
+        showToast("❌ Unexpected response from authentication server.", "error");
+        return false;
+    } catch (err) {
+        window._pendingGoogleAuth = null;
+        console.error("[Google Auth Error]:", err);
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Google authentication service unavailable. Please check your connection and try again.", "error");
+        return false;
     }
-
-    if (!state.token || !state.token.includes(".")) {
-        state.token = state.token || ("google_token_" + Date.now());
-    }
-
-    saveUserAuthSession(userSessionData, state.token, keepLoggedIn, email);
-
-    const lm = document.getElementById("modal-login");
-    if (lm) {
-        delete lm.dataset.gatekeeper;
-        const cb = document.getElementById("modal-login-close-btn");
-        if (cb) cb.style.display = "";
-        closeModal("modal-login");
-    }
-
-    enterArenaApp(true);
-    if (typeof playCyberSound === "function") playCyberSound("success");
-    showToast("✓ Google Verification Successful! Welcome, " + userSessionData.username + " (+100 Coins).", "success");
 }
 
 // Window exports
@@ -14887,14 +16423,7 @@ async function deleteTickerItem(id) {
 }
 window.deleteTickerItem = deleteTickerItem;
 
-function autoFillLogin2FA(code) {
-    const input = document.getElementById("login-2fa-code");
-    if (input) {
-        input.value = code;
-        input.focus();
-    }
-}
-window.autoFillLogin2FA = autoFillLogin2FA;
+// Autofill 2FA eliminated for security (no demo/autofill OTP in production)
 
 async function resendLogin2FAOTP() {
     if (typeof playCyberSound === 'function') playCyberSound('click');
@@ -14917,10 +16446,8 @@ async function resendLogin2FAOTP() {
             showToast("📲 Fresh 2FA OTP code dispatched!", "success");
             const demoChip = document.getElementById("login-2fa-demo-chip");
             const inputEl = document.getElementById("login-2fa-code");
-            if (data.demo_otp && demoChip) {
-                demoChip.innerHTML = `<span onclick="autoFillLogin2FA('${data.demo_otp}')" class="cursor-pointer text-[10px] text-amber-300 font-mono bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/30">Demo OTP: <strong>${data.demo_otp}</strong> (Click to fill)</span>`;
-                demoChip.classList.remove("hidden");
-                if (inputEl) inputEl.value = data.demo_otp;
+            if (demoChip) {
+                demoChip.classList.add("hidden");
             }
         } else {
             showToast(data.detail || "Could not resend OTP.", "error");
@@ -14967,11 +16494,7 @@ async function setup2FAViaOTP() {
             if (contactEl) contactEl.textContent = data.contact || state.user?.email || "your registered contact";
             const demoEl = document.getElementById("otp-2fa-demo-chip");
             const inputEl = document.getElementById("otp-2fa-verify-code");
-            if (data.demo_otp && demoEl) {
-                demoEl.innerHTML = `Demo Code: <strong>${data.demo_otp}</strong> (Auto-filled)`;
-                demoEl.classList.remove("hidden");
-                if (inputEl) inputEl.value = data.demo_otp;
-            } else if (demoEl) {
+            if (demoEl) {
                 demoEl.classList.add("hidden");
             }
             openModal("modal-2fa-otp-setup");
@@ -15104,10 +16627,8 @@ async function sendContactUpdateOTP() {
             showToast(`📲 Verification OTP dispatched to ${val}!`, "success");
             const demoEl = document.getElementById("contact-update-demo-chip");
             const otpInp = document.getElementById("inp-update-contact-otp");
-            if (data.demo_code && demoEl) {
-                demoEl.innerHTML = `<span onclick="document.getElementById('inp-update-contact-otp').value='${data.demo_code}'" class="cursor-pointer text-[10px] text-amber-300 font-mono bg-amber-500/20 px-2.5 py-1 rounded border border-amber-500/40 hover:bg-amber-500/30">Demo OTP: <strong>${data.demo_code}</strong> (Click to fill)</span>`;
-                demoEl.classList.remove("hidden");
-                if (otpInp) otpInp.value = data.demo_code;
+            if (demoEl) {
+                demoEl.classList.add("hidden");
             }
         } else {
             showToast(data.detail || "Failed to dispatch OTP.", "error");
@@ -15196,3 +16717,464 @@ async function handleVerifyAndSaveContact(e) {
     }
 }
 window.handleVerifyAndSaveContact = handleVerifyAndSaveContact;
+
+
+// ==========================================
+// ADMIN TAB: MATCH DISPUTES ADJUDICATION (Stage 5C.3C)
+// ==========================================
+
+let _currentDisputeData = null;
+let _disputesListCache = [];
+
+async function loadAdminDisputesTab() {
+    const container = document.getElementById("admin-tab-container");
+    if (!container) return;
+
+    // Server-verified role check
+    const userRole = (state.user?.role || '').toUpperCase();
+    const canAccess = ['SUPERADMIN', 'ADMIN', 'CO_ADMIN'].includes(userRole);
+    if (!canAccess) {
+        container.innerHTML = `
+            <div class="p-8 text-center bg-red-500/10 border border-red-500/30 rounded-2xl text-red-400 font-bold space-y-2">
+                <i class="fa-solid fa-lock text-3xl mb-1"></i>
+                <h4 class="font-orbitron font-black text-lg">ACCESS RESTRICTED</h4>
+                <p class="text-xs text-gray-400">Match Dispute Adjudication is strictly restricted to tournament administrators.</p>
+            </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = `
+        <div class="py-16 text-center text-gray-400 font-bold">
+            <i class="fa-solid fa-circle-notch fa-spin text-amber-400 text-2xl mb-2"></i>
+            <br>Querying disputed matches telemetry from backend...
+        </div>
+    `;
+
+    try {
+        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
+        const res = await fetch("/api/admin/matches/disputed", { headers });
+        if (!res.ok) {
+            throw new Error(`Server returned HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        const disputes = data.disputes || [];
+        _disputesListCache = disputes;
+
+        // Update badge in navigation bar
+        const badge = document.getElementById("admin-disputed-matches-badge");
+        if (badge) {
+            badge.innerText = disputes.length;
+            if (disputes.length > 0) {
+                badge.classList.remove("hidden");
+            } else {
+                badge.classList.add("hidden");
+            }
+        }
+
+        renderDisputesQueueUI(disputes);
+    } catch (err) {
+        container.innerHTML = `
+            <div class="p-8 text-center bg-red-500/10 border border-red-500/30 rounded-2xl text-red-400 font-bold space-y-2">
+                <i class="fa-solid fa-triangle-exclamation text-3xl mb-1"></i>
+                <h4 class="font-orbitron font-black text-base">TELEMETRY QUERY ERROR</h4>
+                <p class="text-xs text-gray-300">${escapeHtml(err.message || 'Unable to retrieve match disputes queue.')}</p>
+                <button onclick="loadAdminDisputesTab()" class="mt-3 px-4 py-2 rounded-xl bg-cyber-dark border border-cyber-border text-xs text-white hover:border-amber-400 transition-all">
+                    <i class="fa-solid fa-rotate-right mr-1"></i> Retry
+                </button>
+            </div>
+        `;
+    }
+}
+
+function renderDisputesQueueUI(disputes) {
+    const container = document.getElementById("admin-tab-container");
+    if (!container) return;
+
+    const count = disputes.length;
+
+    container.innerHTML = `
+        <div class="space-y-6">
+            <!-- Header Bar -->
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-cyber-card/60 p-4 rounded-2xl border border-cyber-border/70">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h4 class="font-orbitron font-bold text-sm text-gray-100 flex items-center gap-2">
+                            <i class="fa-solid fa-scale-balanced text-amber-400"></i> MATCH DISPUTES QUEUE
+                        </h4>
+                        <span class="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/40">
+                            ${count} ACTIVE
+                        </span>
+                    </div>
+                    <p class="text-xs text-gray-400 pt-0.5">Review conflicting match score submissions, inspect evidence links, and issue binding resolutions.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button onclick="loadAdminDisputesTab()" class="px-3.5 py-2 rounded-xl bg-cyber-dark hover:bg-cyber-card border border-cyber-border text-xs text-gray-300 hover:text-white transition-all flex items-center gap-1.5 cursor-pointer">
+                        <i class="fa-solid fa-rotate-right text-cyan-400"></i> Refresh Queue
+                    </button>
+                </div>
+            </div>
+
+            <!-- Queue Content -->
+            ${count === 0 ? `
+                <div class="p-12 text-center bg-cyber-dark/60 rounded-3xl border border-cyber-border/80 space-y-3">
+                    <div class="w-16 h-16 rounded-full bg-green-500/10 border border-green-500/30 flex items-center justify-center text-green-400 text-2xl mx-auto glow-cyan">
+                        <i class="fa-solid fa-check"></i>
+                    </div>
+                    <h5 class="font-orbitron font-bold text-base text-gray-200">Zero Active Disputes</h5>
+                    <p class="text-xs text-gray-400 max-w-md mx-auto">All tournament brackets are operating cleanly. New player score challenges will appear here in real time.</p>
+                </div>
+            ` : `
+                <div class="grid grid-cols-1 gap-4">
+                    ${disputes.map(m => {
+                        const p1 = m.player_a_username || (m.player_a_id ? m.player_a_id.substring(0, 10) : 'TBD');
+                        const p2 = m.player_b_username || (m.player_b_id ? m.player_b_id.substring(0, 10) : 'TBD');
+                        const dispUser = (m.disputed_by_user_id === m.player_a_id) ? p1 : ((m.disputed_by_user_id === m.player_b_id) ? p2 : (m.disputed_by_user_id || 'Participant'));
+                        
+                        // Relative time calculation
+                        let timeAgo = 'Recently';
+                        if (m.disputed_at) {
+                            const diffMs = Date.now() - new Date(m.disputed_at).getTime();
+                            const diffMins = Math.floor(diffMs / 60000);
+                            if (diffMins < 1) timeAgo = 'Just now';
+                            else if (diffMins < 60) timeAgo = `${diffMins}m ago`;
+                            else {
+                                const diffHours = Math.floor(diffMins / 60);
+                                timeAgo = `${diffHours}h ${diffMins % 60}m ago`;
+                            }
+                        }
+
+                        return `
+                            <div class="p-5 rounded-2xl bg-cyber-dark border border-amber-500/30 hover:border-amber-500/60 transition-all space-y-4 shadow-lg">
+                                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-cyber-border/70 pb-3">
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <span class="px-2.5 py-0.5 rounded-md text-[11px] font-mono font-bold bg-cyber-card border border-cyber-border text-white">#${escapeHtml(m.id)}</span>
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-red-500/20 text-red-400 border border-red-500/40">DISPUTED</span>
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">${escapeHtml(m.tournament_title || 'Tournament')}</span>
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-mono text-gray-400">${escapeHtml(m.round_name || 'Round')}</span>
+                                    </div>
+                                    <span class="text-xs font-mono text-amber-300 flex items-center gap-1.5">
+                                        <i class="fa-regular fa-clock text-amber-400"></i> Awaiting review: <strong>${timeAgo}</strong>
+                                    </span>
+                                </div>
+
+                                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
+                                    <!-- Match Competitors & Scores -->
+                                    <div class="md:col-span-1 p-3.5 rounded-xl bg-cyber-card/60 border border-cyber-border space-y-1.5">
+                                        <div class="flex items-center justify-between text-xs">
+                                            <span class="font-bold text-white flex items-center gap-1.5">
+                                                <i class="fa-solid fa-gamepad text-cyan-400"></i> ${escapeHtml(p1)}
+                                            </span>
+                                            <span class="font-mono font-black text-cyan-400 text-sm">${m.score_a != null ? m.score_a : '-'}</span>
+                                        </div>
+                                        <div class="flex items-center justify-between text-xs border-t border-cyber-border/40 pt-1.5">
+                                            <span class="font-bold text-white flex items-center gap-1.5">
+                                                <i class="fa-solid fa-gamepad text-amber-400"></i> ${escapeHtml(p2)}
+                                            </span>
+                                            <span class="font-mono font-black text-amber-400 text-sm">${m.score_b != null ? m.score_b : '-'}</span>
+                                        </div>
+                                    </div>
+
+                                    <!-- Dispute Reason Snippet -->
+                                    <div class="md:col-span-2 space-y-1.5">
+                                        <div class="flex items-center gap-2 text-xs">
+                                            <span class="text-gray-400">Disputed by:</span>
+                                            <span class="font-bold text-red-400">${escapeHtml(dispUser)}</span>
+                                            ${m.disputed_at ? `<span class="text-gray-500 font-mono text-[10px]">(${new Date(m.disputed_at).toLocaleTimeString()})</span>` : ''}
+                                        </div>
+                                        <p class="text-xs text-gray-300 bg-cyber-card/40 p-2.5 rounded-xl border border-cyber-border/50 line-clamp-2">
+                                            ${escapeHtml(m.dispute_reason || 'No specific reason entered by disputant.')}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <!-- Action Footer -->
+                                <div class="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2 border-t border-cyber-border/60">
+                                    <div class="text-[11px] text-gray-400">
+                                        Evidence: ${m.evidence_url ? `<span class="text-cyan-400 font-bold"><i class="fa-solid fa-link mr-1"></i>Link attached</span>` : `<span class="text-gray-500 italic">None provided</span>`}
+                                    </div>
+                                    <button onclick="openDisputeModal('${escapeHtml(m.id)}')" class="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:brightness-110 text-black font-black text-xs transition-all glow-amber flex items-center justify-center gap-2 cursor-pointer">
+                                        <i class="fa-solid fa-gavel"></i> Review &amp; Adjudicate
+                                    </button>
+                                </div>
+                            </div>
+                        `;
+                    }).join("")}
+                </div>
+            `}
+        </div>
+    `;
+}
+
+function openDisputeModal(matchId) {
+    const match = _disputesListCache.find(m => m.id === matchId);
+    if (!match) return;
+
+    _currentDisputeData = match;
+    playCyberSound('click');
+
+    const p1 = match.player_a_username || (match.player_a_id ? match.player_a_id.substring(0, 10) : 'Player 1');
+    const p2 = match.player_b_username || (match.player_b_id ? match.player_b_id.substring(0, 10) : 'Player 2');
+
+    document.getElementById("dispute-modal-match-id").value = match.id;
+    document.getElementById("dispute-modal-player-a-id").value = match.player_a_id || '';
+    document.getElementById("dispute-modal-player-b-id").value = match.player_b_id || '';
+
+    document.getElementById("dispute-modal-id-badge").innerText = `#${match.id}`;
+    document.getElementById("dispute-modal-game-badge").innerText = match.game_title || 'ESPORTS';
+    document.getElementById("dispute-modal-status-badge").innerText = match.status || 'DISPUTED';
+    document.getElementById("dispute-modal-tournament-title").innerText = `Tournament: ${match.tournament_title || 'Nexus Elimination'}`;
+    document.getElementById("dispute-modal-round-name").innerText = match.round_name || 'Match';
+
+    document.getElementById("dispute-modal-player-a-name").innerText = p1;
+    document.getElementById("dispute-modal-score-a").innerText = match.score_a != null ? match.score_a : '-';
+    document.getElementById("dispute-modal-player-b-name").innerText = p2;
+    document.getElementById("dispute-modal-score-b").innerText = match.score_b != null ? match.score_b : '-';
+
+    const dispUser = (match.disputed_by_user_id === match.player_a_id) ? p1 : ((match.disputed_by_user_id === match.player_b_id) ? p2 : (match.disputed_by_user_id || 'Participant'));
+    document.getElementById("dispute-modal-disputed-by").innerText = dispUser;
+    document.getElementById("dispute-modal-submitted-time").innerText = match.disputed_at ? `Submitted: ${new Date(match.disputed_at).toLocaleString()}` : '';
+    document.getElementById("dispute-modal-reason").innerText = match.dispute_reason || 'No detailed reason provided.';
+
+    // Safe evidence display: Strictly sanitize URL scheme
+    const evidenceContainer = document.getElementById("dispute-modal-evidence-container");
+    if (match.evidence_url && (match.evidence_url.startsWith("http://") || match.evidence_url.startsWith("https://"))) {
+        const safeUrl = encodeURI(match.evidence_url);
+        evidenceContainer.innerHTML = `
+            <div class="flex items-center gap-2 pt-1">
+                <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 text-xs font-bold transition-all glow-cyan">
+                    <i class="fa-solid fa-arrow-up-right-from-square"></i> Open Evidence Link (External)
+                </a>
+                <span class="text-[10px] text-gray-400 truncate max-w-[280px] font-mono">${escapeHtml(match.evidence_url)}</span>
+            </div>
+        `;
+    } else if (match.evidence_url) {
+        evidenceContainer.innerHTML = `
+            <div class="text-xs text-amber-400/90 font-mono bg-cyber-card p-2 rounded-xl border border-cyber-border">
+                <i class="fa-solid fa-triangle-exclamation mr-1"></i> Non-standard evidence reference: ${escapeHtml(match.evidence_url)}
+            </div>
+        `;
+    } else {
+        evidenceContainer.innerHTML = `<span class="text-gray-500 italic text-xs">No external evidence link provided by disputing player.</span>`;
+    }
+
+    // Populate Overrule custom inputs
+    document.getElementById("dispute-overrule-score-a-lbl").innerText = `${p1} Score`;
+    document.getElementById("dispute-overrule-score-b-lbl").innerText = `${p2} Score`;
+    document.getElementById("dispute-overrule-score-a").value = match.score_a != null ? match.score_a : 16;
+    document.getElementById("dispute-overrule-score-b").value = match.score_b != null ? match.score_b : 14;
+
+    const winnerSelect = document.getElementById("dispute-overrule-winner");
+    winnerSelect.innerHTML = `
+        <option value="${escapeHtml(match.player_a_id)}">${escapeHtml(p1)}</option>
+        <option value="${escapeHtml(match.player_b_id)}">${escapeHtml(p2)}</option>
+    `;
+
+    // Reset action selection to CONFIRM_REPORTED
+    const defaultRadio = document.querySelector('input[name="dispute-action"][value="CONFIRM_REPORTED"]');
+    if (defaultRadio) defaultRadio.checked = true;
+    handleDisputeActionChange();
+
+    document.getElementById("dispute-modal-notes").value = "";
+    document.getElementById("dispute-modal-notes-counter").innerText = "0 / 5 chars minimum";
+    document.getElementById("dispute-modal-error-banner").classList.add("hidden");
+    validateDisputeForm();
+
+    openModal("modal-adjudicate-dispute");
+}
+
+function closeDisputeModal() {
+    playCyberSound('click');
+    closeModal("modal-adjudicate-dispute");
+    _currentDisputeData = null;
+}
+
+function handleDisputeActionChange() {
+    const action = document.querySelector('input[name="dispute-action"]:checked')?.value || 'CONFIRM_REPORTED';
+    const overrulePanel = document.getElementById("dispute-overrule-panel");
+
+    if (action === 'OVERRULE_RESULT') {
+        overrulePanel.classList.remove("hidden");
+        validateOverruleConsistency();
+    } else {
+        overrulePanel.classList.add("hidden");
+        document.getElementById("dispute-overrule-error").classList.add("hidden");
+    }
+    validateDisputeForm();
+}
+
+function validateOverruleConsistency() {
+    const action = document.querySelector('input[name="dispute-action"]:checked')?.value;
+    if (action !== 'OVERRULE_RESULT') return true;
+
+    const scoreA = parseInt(document.getElementById("dispute-overrule-score-a").value, 10);
+    const scoreB = parseInt(document.getElementById("dispute-overrule-score-b").value, 10);
+    const winnerId = document.getElementById("dispute-overrule-winner").value;
+    const playerAId = document.getElementById("dispute-modal-player-a-id").value;
+    const playerBId = document.getElementById("dispute-modal-player-b-id").value;
+    const errBox = document.getElementById("dispute-overrule-error");
+
+    if (isNaN(scoreA) || isNaN(scoreB) || scoreA < 0 || scoreB < 0) {
+        errBox.innerText = "Scores must be non-negative integers.";
+        errBox.classList.remove("hidden");
+        return false;
+    }
+
+    if (scoreA === scoreB) {
+        errBox.innerText = "Ties are not allowed in elimination matches. One participant must win.";
+        errBox.classList.remove("hidden");
+        return false;
+    }
+
+    const expectedWinnerId = (scoreA > scoreB) ? playerAId : playerBId;
+    if (winnerId !== expectedWinnerId) {
+        errBox.innerText = "Declared winner must match the higher score.";
+        errBox.classList.remove("hidden");
+        return false;
+    }
+
+    errBox.classList.add("hidden");
+    return true;
+}
+
+function validateDisputeForm() {
+    const notes = document.getElementById("dispute-modal-notes").value.trim();
+    const counter = document.getElementById("dispute-modal-notes-counter");
+    if (counter) {
+        counter.innerText = `${notes.length} / 5 chars minimum`;
+        counter.className = notes.length >= 5 ? "text-[10px] text-green-400 font-mono" : "text-[10px] text-gray-400 font-mono";
+    }
+
+    const action = document.querySelector('input[name="dispute-action"]:checked')?.value;
+    let valid = notes.length >= 5;
+
+    if (action === 'OVERRULE_RESULT') {
+        valid = valid && validateOverruleConsistency();
+    }
+
+    const submitBtn = document.getElementById("dispute-submit-btn");
+    if (submitBtn) {
+        submitBtn.disabled = !valid;
+    }
+    return valid;
+}
+
+function openDisputeConfirmDialog() {
+    if (!validateDisputeForm()) return;
+    playCyberSound('click');
+
+    const match = _currentDisputeData;
+    if (!match) return;
+
+    const action = document.querySelector('input[name="dispute-action"]:checked')?.value || 'CONFIRM_REPORTED';
+    const notes = document.getElementById("dispute-modal-notes").value.trim();
+    const p1 = match.player_a_username || 'Player 1';
+    const p2 = match.player_b_username || 'Player 2';
+
+    const box = document.getElementById("dispute-confirm-summary-box");
+    let summaryHtml = '';
+
+    if (action === 'CONFIRM_REPORTED') {
+        const winName = (match.winner_id === match.player_a_id) ? p1 : p2;
+        summaryHtml = `
+            <div class="text-green-400 font-bold flex items-center gap-1.5 mb-1.5">
+                <i class="fa-solid fa-check-circle"></i> Action: CONFIRM REPORTED RESULT
+            </div>
+            <p class="text-gray-300">Upholds original reported scores (<strong class="text-white">${match.score_a} - ${match.score_b}</strong>) and declares <strong class="text-cyan-300">${escapeHtml(winName)}</strong> as the official winner. The winner will advance to the subsequent bracket round.</p>
+        `;
+    } else if (action === 'OVERRULE_RESULT') {
+        const scA = document.getElementById("dispute-overrule-score-a").value;
+        const scB = document.getElementById("dispute-overrule-score-b").value;
+        const winSelect = document.getElementById("dispute-overrule-winner");
+        const winName = winSelect.options[winSelect.selectedIndex]?.text || 'Winner';
+        summaryHtml = `
+            <div class="text-amber-400 font-bold flex items-center gap-1.5 mb-1.5">
+                <i class="fa-solid fa-gavel"></i> Action: OVERRULE RESULT
+            </div>
+            <p class="text-gray-300">Overrules participant claims and designates <strong class="text-amber-300">${escapeHtml(winName)}</strong> as the winner with official score <strong class="text-white">${scA} - ${scB}</strong>. Bracket advancement will be updated immediately.</p>
+        `;
+    } else if (action === 'VOID_REPLAY') {
+        summaryHtml = `
+            <div class="text-red-400 font-bold flex items-center gap-1.5 mb-1.5">
+                <i class="fa-solid fa-rotate-left"></i> Action: VOID &amp; REPLAY MATCH
+            </div>
+            <p class="text-gray-300">Completely resets this match to <strong class="text-cyan-300">READY</strong> with 0-0 score. Zero Elo adjustments will be made. Note: Voiding is blocked if subsequent rounds have commenced.</p>
+        `;
+    }
+
+    summaryHtml += `
+        <div class="pt-2 border-t border-cyber-border/70 text-[11px] text-gray-400">
+            <strong>Logged Rationale:</strong> "${escapeHtml(notes)}"
+        </div>
+    `;
+
+    box.innerHTML = summaryHtml;
+    openModal("modal-dispute-confirm-prompt");
+}
+
+function closeDisputeConfirmDialog() {
+    playCyberSound('click');
+    closeModal("modal-dispute-confirm-prompt");
+}
+
+async function executeDisputeResolution() {
+    playCyberSound('click');
+    const match = _currentDisputeData;
+    if (!match) return;
+
+    const action = document.querySelector('input[name="dispute-action"]:checked')?.value || 'CONFIRM_REPORTED';
+    const notes = document.getElementById("dispute-modal-notes").value.trim();
+
+    const payload = {
+        action: action,
+        resolution_notes: notes
+    };
+
+    if (action === 'OVERRULE_RESULT') {
+        payload.score_a = parseInt(document.getElementById("dispute-overrule-score-a").value, 10);
+        payload.score_b = parseInt(document.getElementById("dispute-overrule-score-b").value, 10);
+        payload.winner_id = document.getElementById("dispute-overrule-winner").value;
+    }
+
+    const execBtn = document.getElementById("dispute-execute-btn");
+    const origText = execBtn.innerHTML;
+    execBtn.disabled = true;
+    execBtn.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin mr-1"></i> Applying...`;
+
+    try {
+        const headers = { "Content-Type": "application/json" };
+        if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+
+        const res = await fetch(`/api/admin/matches/${match.id}/resolve-dispute`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(payload)
+        });
+
+        const data = await res.json();
+
+        if (res.ok) {
+            playCyberSound('success');
+            showToast(`Match dispute successfully resolved via ${action}!`, "success");
+            closeDisputeConfirmDialog();
+            closeDisputeModal();
+            loadAdminDisputesTab();
+        } else {
+            playCyberSound('error');
+            const errMsg = data.detail || `Resolution failed (HTTP ${res.status}).`;
+            const errBanner = document.getElementById("dispute-modal-error-banner");
+            if (errBanner) {
+                errBanner.innerText = errMsg;
+                errBanner.classList.remove("hidden");
+            }
+            showToast(errMsg, "info");
+            closeDisputeConfirmDialog();
+        }
+    } catch (e) {
+        showToast("Network error connecting to resolution engine.", "info");
+        closeDisputeConfirmDialog();
+    } finally {
+        execBtn.disabled = false;
+        execBtn.innerHTML = origText;
+    }
+}
