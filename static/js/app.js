@@ -1661,6 +1661,8 @@ function handleLandingPlayAsGuest() {
     state.user = guestUser;
     state.walletBalance = 0.00;
     state.nexusCoins = 0;
+    state.walletBalanceStatus = 'verified';
+    state.nexusCoinsStatus = 'verified';
     state.dailyStreak = 1;
     state.referralCode = guestUser.referral_code;
 
@@ -5289,6 +5291,8 @@ function handlePlayAsGuest() {
     state.user = guestUser;
     state.walletBalance = 0.00;
     state.nexusCoins = 0;
+    state.walletBalanceStatus = 'verified';
+    state.nexusCoinsStatus = 'verified';
     state.dailyStreak = 1;
     state.referralCode = guestUser.referral_code;
 
@@ -14407,7 +14411,10 @@ let isPwaInstalled = false;
 // Register Service Worker for mobile acceleration
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').then((reg) => {
+        navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((reg) => {
+            if (reg && typeof reg.update === 'function') {
+                reg.update().catch(() => {});
+            }
             console.log('⚡ [PWA] Service Worker registered, scope:', reg.scope);
         }).catch((err) => {
             console.warn('[PWA] Service Worker registration note:', err);
