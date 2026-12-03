@@ -4,8 +4,8 @@
   "canonical_count": 16,
   "files": {
     "index.html": {
-      "size": 653979,
-      "sha256": "d03cd663c9c5f4a7bebeb1f6d1ec6cf5cd725982f858a27c39b563f251daf270"
+      "size": 646577,
+      "sha256": "ea101ce68d354e392e1b7320ccc3fb93e0d1ac087bd01837d4f6008ed20caa62"
     },
     "manifest.json": {
       "size": 818,
@@ -36,8 +36,8 @@
       "sha256": "a5afc2a17be7c4ebd56455951df1bcd738e99504a70298991f9af43e2afa9845"
     },
     "static/js/app.js": {
-      "size": 881165,
-      "sha256": "cf3c0b54f56291f8f2a6f0c515b19f2a9b0d0c3e5e84ba8eb53f25ec491ac05c"
+      "size": 863961,
+      "sha256": "2051cdd6cf44d7a40e0ce9585fb8ad617afd170030a0743f05b96e7fbf1f0cc5"
     },
     "static/js/login-wave.js": {
       "size": 11440,
