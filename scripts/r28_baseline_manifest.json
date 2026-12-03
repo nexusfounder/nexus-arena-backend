@@ -4,8 +4,8 @@
   "canonical_count": 16,
   "files": {
     "index.html": {
-      "size": 646577,
-      "sha256": "ea101ce68d354e392e1b7320ccc3fb93e0d1ac087bd01837d4f6008ed20caa62"
+      "size": 646563,
+      "sha256": "10449efe8ef33c8c3fa483362ff57bbdd62c98dc44245f6b4f50cd12dafb8c8d"
     },
     "manifest.json": {
       "size": 818,
@@ -20,8 +20,8 @@
       "sha256": "c48524729473c3c2312163033275ad20f7566150ca9805a769d7823710d3abbf"
     },
     "static/css/style.css": {
-      "size": 57629,
-      "sha256": "5635abde7f75e21800da1115bc54232f6d4be9c97dd3f5e066d004d218f00670"
+      "size": 72795,
+      "sha256": "b293194d9686435816de950142efab11b04b1da2936c3463e5749875281ffca2"
     },
     "static/icons/icon-192.png": {
       "size": 1955,

@@ -20,17 +20,17 @@
 
   /* NGA Phase 1: Cohesive Esports Dark Palette */
   --color-bg-abyss: #07080c;
-  --color-surface-card: #0f121b;
-  --color-surface-elevated: #141824;
-  --color-surface-overlay: rgba(15, 18, 27, 0.88);
-  --color-surface-input: #0a0d15;
-  --color-surface-modal: #111522;
+  --color-surface-card: #0d111b;
+  --color-surface-elevated: #131927;
+  --color-surface-overlay: rgba(13, 17, 27, 0.9);
+  --color-surface-input: #080c15;
+  --color-surface-modal: #101522;
 
   /* Refined Tactical Borders */
-  --color-border-subtle: #1a2030;
-  --color-border-medium: #222c42;
-  --color-border-glow-cyan: rgba(0, 242, 254, 0.35);
-  --color-border-glow-violet: rgba(121, 40, 202, 0.35);
+  --color-border-subtle: rgba(148, 163, 184, 0.16);
+  --color-border-medium: rgba(148, 163, 184, 0.28);
+  --color-border-glow-cyan: rgba(0, 242, 254, 0.34);
+  --color-border-glow-violet: rgba(121, 40, 202, 0.34);
 
   /* Controlled Esports Accent Palette */
   --color-accent-cyan: #00f2fe;
@@ -41,10 +41,10 @@
   --color-accent-emerald: #00ff88;
   --color-accent-gold: #f5a623;
 
-  /* Accessible Text Hierarchy */
+  /* Accessible Text Hierarchy (WCAG AA+ contrast on dark surfaces) */
   --color-text-primary: #f8fafc;
-  --color-text-secondary: #94a3b8;
-  --color-text-muted: #64748b;
+  --color-text-secondary: #a8b7cc;
+  --color-text-muted: #8d9db5;
   --color-text-contrast: #ffffff;
   --color-text-dark: #07080c;
 
@@ -64,11 +64,11 @@
 
   /* Elevated Shadows & Controlled Glows */
   --shadow-card-subtle: 0 4px 16px rgba(0, 0, 0, 0.45);
-  --shadow-card-elevated: 0 8px 30px rgba(0, 0, 0, 0.65);
+  --shadow-card-elevated: 0 12px 32px rgba(0, 0, 0, 0.62);
   --shadow-modal-backdrop: 0 25px 60px rgba(0, 0, 0, 0.85);
-  --glow-cyan-tight: 0 0 12px rgba(0, 242, 254, 0.35);
-  --glow-cyan-ambient: 0 0 28px rgba(0, 242, 254, 0.18);
-  --glow-violet-tight: 0 0 14px rgba(121, 40, 202, 0.35);
+  --glow-cyan-tight: 0 0 12px rgba(0, 242, 254, 0.24);
+  --glow-cyan-ambient: 0 0 24px rgba(0, 242, 254, 0.14);
+  --glow-violet-tight: 0 0 12px rgba(121, 40, 202, 0.24);
 
   /* Performance-Optimized Transitions */
   --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
@@ -102,6 +102,11 @@ body {
   position: relative;
   margin: 0;
   padding: 0;
+  background-color: var(--color-bg-abyss);
+  color: var(--color-text-primary);
+  font-family: var(--font-inter);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 #main-arena-app {
@@ -123,7 +128,13 @@ body {
   outline-offset: 2px !important;
 }
 
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
   outline: 2px solid var(--neon-cyan) !important;
   outline-offset: 2px !important;
 }
@@ -211,55 +222,60 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 0 100%);
 }
 
-/* Glow Utilities */
+/* Restrained Glow Utilities */
 .glow-cyan {
-  box-shadow: 0 0 20px rgba(0, 242, 254, 0.35);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.42), 0 0 14px rgba(0, 242, 254, 0.16);
 }
 
 .glow-violet {
-  box-shadow: 0 0 25px rgba(121, 40, 202, 0.4);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.42), 0 0 14px rgba(121, 40, 202, 0.18);
 }
 
 .glow-gold {
-  box-shadow: 0 0 20px rgba(245, 166, 35, 0.35);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.42), 0 0 14px rgba(245, 166, 35, 0.18);
 }
 
 .glow-pink {
-  box-shadow: 0 0 20px rgba(255, 0, 127, 0.35);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.42), 0 0 14px rgba(255, 0, 127, 0.16);
 }
 
 .glow-text-cyan {
-  text-shadow: 0 0 12px rgba(0, 242, 254, 0.6);
+  text-shadow: 0 0 10px rgba(0, 242, 254, 0.35);
 }
 
 .glow-text-gold {
-  text-shadow: 0 0 12px rgba(245, 166, 35, 0.6);
+  text-shadow: 0 0 10px rgba(245, 166, 35, 0.35);
 }
 
-/* Animated Border Card Wrapper */
+/* Modern Tactical Card Wrapper (Restrained Border & Hover Elevation) */
 .animated-border-card {
   position: relative;
-  border-radius: 1.5rem;
-  background: var(--dark-card);
+  border-radius: 1.25rem;
+  background: linear-gradient(180deg, rgba(16, 22, 36, 0.96) 0%, rgba(10, 14, 24, 0.98) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow: var(--shadow-card-subtle);
   overflow: hidden;
-  transition: all 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.24s ease, box-shadow 0.24s ease;
 }
 
 .animated-border-card::before {
   content: '';
   position: absolute;
-  inset: -2px;
-  background: conic-gradient(from 0deg at 50% 50%, var(--neon-cyan), var(--neon-violet), var(--neon-pink), var(--neon-cyan));
-  border-radius: inherit;
-  z-index: -1;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--neon-cyan), var(--neon-violet), transparent);
+  z-index: 2;
   opacity: 0;
-  transition: opacity 0.4s ease;
-  animation: cyberBorderRotate 6s linear infinite;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
 }
 
 .animated-border-card:hover {
-  transform: translateY(-6px) scale(1.015);
-  box-shadow: 0 15px 35px rgba(0, 0, 0, 0.8), 0 0 25px rgba(0, 242, 254, 0.25);
+  transform: translateY(-4px);
+  border-color: rgba(0, 242, 254, 0.42);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.68), 0 0 18px rgba(0, 242, 254, 0.16);
 }
 
 .animated-border-card:hover::before {
@@ -279,12 +295,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   left: 0;
   width: 50%;
   height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.2), transparent);
   transform: translateX(-150%) skewX(-25deg);
 }
 
 .btn-sweep:hover::after {
-  animation: buttonSweep 0.75s ease-in-out;
+  animation: buttonSweep 0.7s ease-in-out;
 }
 
 /* Marquee Scroller */
@@ -384,11 +400,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .coin-shimmer {
   display: inline-block;
-  animation: coinShine 3s ease-in-out infinite;
+  transition: transform var(--transition-fast);
 }
 
 .glow-gold-pulse {
-  animation: goldPulse 2s infinite ease-in-out;
+  box-shadow: 0 0 18px rgba(245, 166, 35, 0.3), 0 0 32px rgba(245, 166, 35, 0.14);
 }
 
 /* Filling Fast Urgent Badge */
@@ -398,13 +414,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 }
 
 .urgency-badge {
-  animation: urgencyPulse 1.8s infinite ease-in-out;
+  letter-spacing: 0.04em;
 }
 
 /* Neon Progress Bar */
 .progress-bar-neon {
-  background: linear-gradient(90deg, #00f2fe 0%, #7928ca 50%, #ff007f 100%);
-  box-shadow: 0 0 10px rgba(0, 242, 254, 0.6);
+  background: linear-gradient(90deg, #00f2fe 0%, #3b82f6 55%, #7928ca 100%);
+  box-shadow: 0 0 8px rgba(0, 242, 254, 0.35);
   position: relative;
   overflow: hidden;
 }
@@ -412,12 +428,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .progress-bar-neon::after {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  width: 40%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
-  animation: buttonSweep 1.5s infinite;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, transparent 60%);
+  pointer-events: none;
 }
 
 /* ==========================================
@@ -431,21 +444,35 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .font-inter { font-family: var(--font-inter); }
 
 /* Metallic Chrome & Neon Text Gradients */
+.cyber-gradient-text {
+  color: #38f9d7;
+  background: linear-gradient(125deg, #00f2fe 0%, #7dd3fc 52%, #f5a623 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
 .text-gradient-cyan-gold {
+  color: #00f2fe;
   background: linear-gradient(135deg, #00f2fe 0%, #00ffcc 40%, #f5a623 100%);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
 .text-gradient-fire {
+  color: #ff5e3a;
   background: linear-gradient(135deg, #ff007f 0%, #ff5e3a 50%, #f5a623 100%);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
 .text-gradient-chrome {
+  color: #e2e8f0;
   background: linear-gradient(180deg, #ffffff 0%, #a6b8cf 50%, #50617a 100%);
   -webkit-background-clip: text;
+  background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
@@ -456,14 +483,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   position: relative;
   background-color: #07080c;
   background-image: 
-    radial-gradient(ellipse at 50% -20%, rgba(0, 242, 254, 0.22) 0%, rgba(121, 40, 202, 0.18) 45%, rgba(7, 8, 12, 0.95) 100%),
-    linear-gradient(180deg, rgba(7, 8, 12, 0.4) 0%, rgba(7, 8, 12, 0.95) 100%),
+    radial-gradient(ellipse at 50% -20%, rgba(0, 242, 254, 0.16) 0%, rgba(121, 40, 202, 0.14) 45%, rgba(7, 8, 12, 0.96) 100%),
+    linear-gradient(180deg, rgba(7, 8, 12, 0.55) 0%, rgba(7, 8, 12, 0.96) 100%),
     url('https://images.unsplash.com/photo-1542751371-adc38448a05e?w=1920&auto=format&fit=crop&q=80');
   background-size: cover;
   background-position: center 25%;
   background-repeat: no-repeat;
-  border-bottom: 1px solid rgba(0, 242, 254, 0.25);
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.8), 0 0 30px rgba(0, 242, 254, 0.15);
+  border-bottom: 1px solid rgba(0, 242, 254, 0.22);
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.72);
 }
 
 .header-grand-cover::before {
@@ -471,11 +498,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   position: absolute;
   inset: 0;
   background-image: 
-    linear-gradient(to right, rgba(0, 242, 254, 0.08) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 242, 254, 0.08) 1px, transparent 1px);
-  background-size: 32px 32px;
+    linear-gradient(to right, rgba(0, 242, 254, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 242, 254, 0.05) 1px, transparent 1px);
+  background-size: 40px 40px;
   pointer-events: none;
-  opacity: 0.6;
+  opacity: 0.45;
 }
 
 .header-grand-cover::after {
@@ -484,9 +511,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   bottom: 0;
   left: 0;
   right: 0;
-  height: 3px;
-  background: linear-gradient(90deg, transparent, #00f2fe, #7928ca, #ff007f, #00f2fe, transparent);
-  animation: buttonSweep 4s linear infinite;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(0, 242, 254, 0.75), rgba(121, 40, 202, 0.65), transparent);
 }
 
 /* Cyber Clock Widget */
@@ -749,10 +775,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   box-sizing: border-box !important;
 }
 
-/* When hidden, strictly hide */
+/* When hidden, strictly hide stateful overlays/views without breaking Tailwind responsive hidden sm/md/lg utilities */
 .fixed.inset-0[id^="modal-"].hidden,
 .nexus-modal-wrapper.hidden,
-.hidden {
+[id^="modal-"].hidden,
+#gateway-landing-view.hidden,
+#main-arena-app.hidden,
+.tab-content.hidden,
+#guest-active-banner.hidden,
+.admin-only-banner.hidden,
+.admin-only-feature.hidden,
+[id^="landing-auth-view-"].hidden,
+#account-guest-upgrade-card.hidden,
+#landing-reg-match-status.hidden {
   display: none !important;
 }
 
@@ -1893,10 +1928,12 @@ button:disabled,
   }
   .btn-tactical,
   .bottom-dock-btn,
-  button:not(.btn-compact),
+  .filter-btn,
   input[type="button"],
-  input[type="submit"] {
-    min-height: 48px;
+  input[type="submit"],
+  #gateway-landing-view button[type="submit"],
+  main button:not(.btn-compact):not(.modal-close-btn):not([class*="px-2"]):not([class*="py-1"]) {
+    min-height: 44px;
   }
 }
 
@@ -1999,6 +2036,480 @@ button:disabled,
   background: rgba(245, 158, 11, 0.15);
   color: var(--color-accent-gold);
   border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+/* ==========================================================================
+   NGA UI/UX PHASE 1A: VISUAL MODERNIZATION & ACCESSIBILITY REFINEMENT
+   Restrained dark esports design system, consistent cards, navigation,
+   form controls, contrast, and desktop/tablet/mobile responsiveness.
+   ========================================================================== */
+
+/* --- 1. Navigation & Header Chrome --- */
+#top-navbar {
+  background: rgba(6, 9, 16, 0.92) !important;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+#top-right-nav > div,
+#top-right-nav > button,
+#hamburger-menu-btn {
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+#top-right-nav > div:hover,
+#top-right-nav > button:hover,
+#hamburger-menu-btn:hover {
+  border-color: rgba(0, 242, 254, 0.55);
+}
+
+#header-wallet-balance,
+#header-nexus-coins,
+#account-vault-balance,
+#account-coin-balance,
+#account-stat-matches,
+#account-stat-winrate,
+#account-stat-trophies,
+#account-stat-kd {
+  font-variant-numeric: tabular-nums;
+}
+
+#left-nav-sidebar {
+  background: rgba(8, 12, 22, 0.92) !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72) !important;
+}
+
+.sidebar-nav-item:hover:not(.active) {
+  background: rgba(0, 242, 254, 0.08) !important;
+  border-color: rgba(0, 242, 254, 0.32) !important;
+}
+
+/* --- 2. Restrained Hero, Stats & Reduced Animation Clutter --- */
+#hero-grand-cover-section .animate-ping,
+#tab-tournaments .animate-ping,
+#tab-quests .animate-ping,
+#tab-videos .animate-ping,
+#gateway-landing-view .animate-pulse {
+  animation: none !important;
+  opacity: 0.92;
+}
+
+#hero-next-major-card {
+  background: rgba(13, 17, 29, 0.9) !important;
+  border-color: rgba(0, 242, 254, 0.28) !important;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.65);
+}
+
+#homepage-stats-bar > div {
+  background: rgba(13, 17, 29, 0.88) !important;
+  border-color: rgba(148, 163, 184, 0.16) !important;
+  box-shadow: var(--shadow-card-subtle);
+}
+
+/* --- 3. Modern Tournament, Game & Match Cards --- */
+#tournaments-grid > .animated-border-card img {
+  transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.3s ease;
+}
+
+#tournaments-grid > .animated-border-card:hover img {
+  transform: scale(1.045);
+}
+
+.filter-btn {
+  min-height: 40px;
+  border-radius: 10px;
+  font-family: var(--font-rajdhani);
+  letter-spacing: 0.07em;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
+}
+
+.filter-btn:hover {
+  transform: translateY(-1px);
+  border-color: rgba(0, 242, 254, 0.48) !important;
+  color: #f8fafc !important;
+}
+
+.filter-btn:active {
+  transform: translateY(0) scale(0.98);
+}
+
+/* Game Catalog Selector & Trending Game Cards */
+#moogold-game-selector-grid > button,
+#trends-top-games-list > div {
+  background: rgba(12, 17, 28, 0.9);
+  border-color: rgba(148, 163, 184, 0.18);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+#moogold-game-selector-grid > button:hover,
+#trends-top-games-list > div:hover {
+  transform: translateY(-2px);
+  border-color: rgba(0, 242, 254, 0.45);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+/* Bracket Match Cards & My-Tournament Hub Cards */
+#bracket-tree-container > div > div {
+  background: rgba(11, 15, 25, 0.96);
+  border-color: rgba(148, 163, 184, 0.2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+#bracket-tree-container > div > div:hover {
+  border-color: rgba(0, 242, 254, 0.45);
+}
+
+#section-my-tournaments .grid > div {
+  background: rgba(11, 15, 26, 0.9);
+  border-color: rgba(148, 163, 184, 0.18);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+#section-my-tournaments .grid > div:hover {
+  border-color: rgba(0, 242, 254, 0.38);
+}
+
+/* --- 4. Dashboard Surfaces, Leaderboard & Tables --- */
+#section-my-profile,
+#section-my-tournaments,
+#section-my-account,
+#section-my-transactions,
+#section-security,
+#section-devices-sessions {
+  background: rgba(13, 17, 28, 0.92) !important;
+  border-color: rgba(148, 163, 184, 0.18) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5) !important;
+}
+
+#podium-container > div {
+  background: rgba(13, 17, 29, 0.94);
+  border-color: rgba(148, 163, 184, 0.2);
+  box-shadow: var(--shadow-card-subtle);
+}
+
+#tab-leaderboard table {
+  font-variant-numeric: tabular-nums;
+}
+
+#tab-leaderboard thead tr {
+  background: rgba(9, 13, 22, 0.96) !important;
+  color: #a8b7cc !important;
+}
+
+#leaderboard-tbody tr {
+  transition: background-color var(--transition-fast);
+}
+
+#leaderboard-tbody tr:hover {
+  background: rgba(0, 242, 254, 0.05) !important;
+}
+
+/* --- 5. Consistent Form Controls & Disabled States --- */
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) select,
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) textarea {
+  background-color: var(--color-surface-input);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: var(--color-text-primary);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
+}
+
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) input::placeholder,
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) textarea::placeholder {
+  color: #8393ab;
+  opacity: 1;
+}
+
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) input:focus,
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) select:focus,
+:where(#gateway-landing-view, main, .fixed.inset-0[id^="modal-"]) textarea:focus {
+  border-color: var(--neon-cyan);
+  box-shadow: 0 0 0 2px rgba(0, 242, 254, 0.2);
+}
+
+.billdesk-sheet input:focus {
+  border-color: #0284c7 !important;
+  box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.15) !important;
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled,
+button[aria-disabled="true"] {
+  opacity: 0.5 !important;
+  cursor: not-allowed !important;
+}
+
+/* --- 6. Tablet & Mobile Responsive Polish --- */
+@media (max-width: 1023.98px) {
+  #hero-grand-cover-section > div {
+    padding-top: 2.5rem;
+    padding-bottom: 2.5rem;
+  }
+
+  #tournaments-grid {
+    gap: 1.25rem;
+  }
+}
+
+@media (max-width: 767.98px) {
+  #homepage-stats-bar .grid > div {
+    border-right: none !important;
+    background: rgba(8, 12, 21, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 12px;
+    padding: 0.625rem;
+  }
+
+  #section-my-profile,
+  #section-my-tournaments,
+  #section-my-account,
+  #section-my-transactions,
+  #section-security,
+  #section-devices-sessions {
+    padding: 1.125rem !important;
+  }
+
+  #tournaments-grid > .animated-border-card .p-6 {
+    padding: 1.125rem !important;
+  }
+
+  #gateway-landing-view .landing-glass-card {
+    padding: 1.125rem !important;
+  }
+}
+
+@media (max-width: 479.98px) {
+  #top-navbar {
+    padding-left: 0.5rem !important;
+    padding-right: 0.5rem !important;
+  }
+
+  #top-right-nav {
+    gap: 0.25rem !important;
+  }
+}
+
+/* ==========================================================================
+   NGA UI/UX PHASE 1C: SCREENSHOT-DRIVEN VISUAL CORRECTIONS
+   Fixes gateway heading clipping, footer sidebar clearance, tablet feedback
+   button overlap, tournament filter scrollbar artifact, and mobile footer brand wrap.
+   ========================================================================== */
+
+/* 1. Gateway Heading: Prevent Left-Edge Clipping at 1280x800 & 768x1024 */
+#gateway-landing-view {
+  padding: clamp(0.75rem, 3vw, 2.5rem) !important;
+  align-items: stretch !important;
+}
+
+#gateway-landing-view > .max-w-7xl {
+  width: 100% !important;
+  max-width: 1200px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  box-sizing: border-box !important;
+}
+
+#gateway-landing-view > .max-w-7xl > div:first-child,
+#gateway-landing-view > .max-w-7xl > div:first-child > div:nth-child(2) {
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+@media (min-width: 768px) {
+  #gateway-landing-view > .max-w-7xl > div:first-child {
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+    align-items: flex-start !important;
+  }
+
+  #gateway-landing-view > .max-w-7xl > div:first-child > div:nth-child(2) {
+    align-items: flex-start !important;
+    text-align: left !important;
+  }
+
+  #gateway-landing-view h1.heading-esports {
+    font-size: clamp(2.4rem, 4.9vw, 4.75rem) !important;
+    line-height: 1.05 !important;
+  }
+
+  #gateway-landing-view h1.heading-esports + .heading-esports {
+    font-size: clamp(1rem, 2.05vw, 2.15rem) !important;
+    letter-spacing: clamp(0.08em, 0.14vw, 0.18em) !important;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 767.98px) {
+  #gateway-landing-view h1.heading-esports {
+    font-size: clamp(2.15rem, 9.5vw, 2.85rem) !important;
+    line-height: 1.08 !important;
+    text-align: center;
+  }
+
+  #gateway-landing-view h1.heading-esports + .heading-esports {
+    font-size: clamp(0.95rem, 4.3vw, 1.35rem) !important;
+    letter-spacing: 0.14em !important;
+    text-align: center;
+  }
+}
+
+/* 2. Footer & Section Wrapper Clearance (Handled natively by repaired #arena-main-content-wrapper) */
+@media (min-width: 768px) {
+  #section-grand-skyline-footer {
+    box-sizing: border-box !important;
+  }
+}
+
+/* ==========================================================================
+   NGA UI/UX PHASE 1D: TARGETED HTML+CSS IMPLEMENTATION POLISH
+   ========================================================================== */
+
+/* C. Guest CTA: Prevent "FREE PREVIEW" Badge Clipping on Narrow Viewports */
+#gateway-landing-view button[onclick="handleLandingPlayAsGuest()"] {
+  clip-path: none !important;
+  padding: 0.625rem 0.875rem !important;
+  gap: 0.5rem !important;
+  white-space: normal !important;
+}
+
+#gateway-landing-view button[onclick="handleLandingPlayAsGuest()"] > span:first-child {
+  min-width: 0;
+  text-align: left;
+  line-height: 1.2;
+}
+
+#gateway-landing-view button[onclick="handleLandingPlayAsGuest()"] > span:last-child {
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+}
+
+@media (max-width: 900px) {
+  #gateway-landing-view button[onclick="handleLandingPlayAsGuest()"] {
+    font-size: 0.7rem !important;
+    letter-spacing: 0.04em !important;
+    padding: 0.575rem 0.75rem !important;
+  }
+}
+
+/* D. Homepage Above-the-Fold Hero, Responsive Nav & Compact Feedback Button */
+@media (min-width: 768px) {
+  #btn-floating-feedback {
+    width: 42px !important;
+    height: 42px !important;
+    min-height: 42px !important;
+    padding: 0 !important;
+    justify-content: center !important;
+    bottom: 0.75rem !important;
+    right: 0.75rem !important;
+  }
+
+  #btn-floating-feedback > span {
+    display: none !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  #hero-grand-cover-section > .max-w-7xl {
+    padding-top: clamp(2rem, 3.8vw, 3.25rem) !important;
+    padding-bottom: clamp(2rem, 3.8vw, 3.25rem) !important;
+  }
+
+  #tab-leaderboard {
+    padding-bottom: 4.5rem;
+  }
+
+  #tab-leaderboard.space-y-8 > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 1.25rem !important;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  #top-navbar {
+    padding-left: 0.75rem !important;
+    padding-right: 0.75rem !important;
+  }
+
+  #top-right-nav {
+    gap: 0.25rem !important;
+  }
+
+  #header-user-name,
+  #navbar-zoom-display,
+  #top-navbar .hidden.sm\:block {
+    display: none !important;
+  }
+}
+
+/* Prevent Tablet/Mobile Tier Grid from Falling Out on Narrower Cards */
+@media (max-width: 767.98px) {
+  #homepage-stats-bar > .grid {
+    gap: 0.625rem !important;
+  }
+}
+
+/* 3. Tablet Floating Feedback Overlap Prevention (768x1024 Tier 5 Card) */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  #tab-leaderboard {
+    padding-bottom: 4.5rem;
+  }
+
+  .grid.grid-cols-2.sm\:grid-cols-5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+
+  .grid.grid-cols-2.sm\:grid-cols-5 > div:last-child {
+    grid-column: span 1 / span 1 !important;
+  }
+}
+
+/* 4. Tournament Filters: Hide Horizontal Scrollbar Without Disabling Scroll */
+.no-scrollbar {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+#tab-tournaments .no-scrollbar {
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 0 !important;
+  scroll-padding-inline: 0.5rem;
+}
+
+#tab-tournaments .filter-btn {
+  flex-shrink: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* 5. Mobile Footer Branding Wrap & Viewport Clearance (390x844) */
+@media (max-width: 767.98px) {
+  #section-grand-skyline-footer .flex.items-center.justify-center.gap-6 {
+    flex-wrap: wrap !important;
+    gap: 0.5rem 0.75rem !important;
+    padding-left: 0.5rem !important;
+    padding-right: 0.5rem !important;
+    text-align: center !important;
+  }
+
+  #section-grand-skyline-footer .flex.items-center.justify-center.gap-6 > span.text-gray-600 {
+    display: none !important;
+  }
+
+  #section-grand-skyline-footer .flex.items-center.justify-center.gap-6 > div:first-child {
+    font-size: 1rem !important;
+    line-height: 1.25 !important;
+    justify-content: center !important;
+  }
 }
 
 
