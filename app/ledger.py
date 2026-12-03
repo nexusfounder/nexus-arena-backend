@@ -15,6 +15,17 @@ class InsufficientFundsError(LedgerError):
 class DuplicateIdempotencyKeyError(LedgerError):
     pass
 
+class MonetaryOperationsLockedError(LedgerError):
+    """Raised when any monetary transaction is attempted while financial features are locked."""
+    pass
+
+MONETARY_LEDGER_CATEGORIES = frozenset({
+    "DEPOSIT", "WITHDRAWAL", "STRIPE_TOKENIZED_DEPOSIT",
+    "PRIZE_PAYOUT", "ENTRY_FEE", "ESCROW_HOLD", "ESCROW_RELEASE",
+    "COINS_PURCHASE", "DIAMOND_TOPUP", "COMPLAINT_REFUND",
+    "TOURNAMENT_REFUND", "STARTER_GRANT", "PROMO_CREDIT"
+})
+
 def get_or_create_user_account(user_id: str, conn: Optional[sqlite3.Connection] = None) -> str:
     """Returns the account ID for a user, creating one if it doesn't exist."""
     close_conn = False
@@ -87,7 +98,21 @@ def record_transaction(
     """
     Executes an atomic double-entry bookkeeping transaction with idempotency and row-locking.
     Guarantees zero duplicate charges and zero balance corruption.
+    Enforces central fail-closed financial guard when monetary operations are locked.
+    Respects connection and transaction ownership via SQLite savepoints.
     """
+    # 1. Central Fail-Closed Financial Invariant
+    from .config import is_financial_transactions_active
+    clean_cat = str(category).strip().upper()
+    if not is_financial_transactions_active():
+        raise MonetaryOperationsLockedError(
+            f"Ledger transaction rejected: Monetary category '{category}' is disabled pending regulatory and legal review."
+        )
+
+    # 2. Strict category validation
+    if clean_cat not in MONETARY_LEDGER_CATEGORIES:
+        raise LedgerError(f"Unrecognized transaction category: '{category}'. Operation rejected.")
+
     if amount_cents <= 0:
         raise LedgerError("Transaction amount must be strictly greater than zero.")
 
@@ -96,9 +121,11 @@ def record_transaction(
         conn = get_db_connection()
         close_conn = True
 
+    savepoint_name = f"sp_{uuid.uuid4().hex[:12]}"
     try:
-        # Check idempotency first (read-only check)
         cursor = conn.cursor()
+
+        # Check idempotency first (read-only check)
         cursor.execute("""
         SELECT id, transaction_id, debit_account_id, credit_account_id, amount_cents, category, description, created_at
         FROM ledger_entries
@@ -117,9 +144,11 @@ def record_transaction(
                 "created_at": existing["created_at"],
             }
 
-        # Begin immediate exclusive transaction if managing connection
+        # Begin exclusive transaction or isolated savepoint respecting ownership
         if close_conn:
             cursor.execute("BEGIN IMMEDIATE;")
+        else:
+            cursor.execute(f"SAVEPOINT {savepoint_name};")
 
         # Balance check if this is debiting a user wallet
         if check_balance:
@@ -127,6 +156,9 @@ def record_transaction(
             if current_balance < amount_cents:
                 if close_conn:
                     cursor.execute("ROLLBACK;")
+                else:
+                    cursor.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name};")
+                    cursor.execute(f"RELEASE SAVEPOINT {savepoint_name};")
                 raise InsufficientFundsError(
                     f"Insufficient funds: available {current_balance/100:.2f} USD, required {amount_cents/100:.2f} USD."
                 )
@@ -147,6 +179,9 @@ def record_transaction(
 
         if close_conn:
             cursor.execute("COMMIT;")
+        else:
+            cursor.execute(f"RELEASE SAVEPOINT {savepoint_name};")
+
         return {
             "status": "SUCCESS",
             "transaction_id": transaction_id,
@@ -160,6 +195,12 @@ def record_transaction(
         if close_conn:
             try:
                 conn.execute("ROLLBACK;")
+            except Exception:
+                pass
+        else:
+            try:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name};")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint_name};")
             except Exception:
                 pass
         raise e
@@ -198,3 +239,22 @@ def get_user_transaction_history(user_id: str, limit: int = 50) -> List[Dict[str
         return results
     finally:
         conn.close()
+
+# ---------------------------------------------------------------------------
+# Re-export Coin Ledger Engine (Virtual Currency: Nexus Coins)
+# ---------------------------------------------------------------------------
+from .coin_ledger import (
+    record_coin_transaction,
+    get_user_coin_balance,
+    get_user_coin_history,
+    CoinLedgerError,
+    InsufficientCoinsError,
+    CoinOverflowError,
+    DuplicateCoinIdempotencyError,
+    CoinUserNotFoundError,
+    CoinLedgerValidationError,
+    CoinReversalError,
+    APPROVED_COIN_EVENT_TYPES,
+    MAX_SQLITE_INT as MAX_COIN_SQLITE_INT
+)
+

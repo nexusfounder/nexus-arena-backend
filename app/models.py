@@ -1,5 +1,5 @@
 import re
-from pydantic import BaseModel, Field, model_validator, field_validator
+from pydantic import BaseModel, Field, model_validator, field_validator, ConfigDict
 from typing import Optional, List, Dict, Any
 
 class UserRegisterRequest(BaseModel):
@@ -8,6 +8,7 @@ class UserRegisterRequest(BaseModel):
     password: str = Field(..., min_length=6)
     phone_number: Optional[str] = None
     otp_code: Optional[str] = None
+    challenge_id: Optional[str] = None
     bot_token: Optional[str] = None
 
     @field_validator("password")
@@ -23,6 +24,7 @@ class UserLoginRequest(BaseModel):
     username_or_email: str
     password: str
     two_factor_code: Optional[str] = None
+    challenge_id: Optional[str] = None
     bot_token: Optional[str] = None
 
 class TwoFactorVerifyRequest(BaseModel):
@@ -37,10 +39,12 @@ class TwoFactorOTPSetupRequest(BaseModel):
 
 class TwoFactorOTPEnableRequest(BaseModel):
     code: str = Field(..., min_length=4, max_length=12)
+    challenge_id: str = Field(..., min_length=32, max_length=64)
 
 class TwoFactorResendLoginOTPRequest(BaseModel):
     user_id: Optional[str] = None
     identifier: Optional[str] = None
+    challenge_id: Optional[str] = None
 
 class TwoFactorSwitchMethodRequest(BaseModel):
     method: str = Field(..., pattern="^(OTP|TOTP)$")
@@ -86,6 +90,7 @@ class WithdrawRequest(BaseModel):
 class VerifyAccountRequest(BaseModel):
     identifier: str
     code: str
+    challenge_id: str
 
 class SendOTPRequest(BaseModel):
     identifier: str  # Phone number or email
@@ -94,10 +99,15 @@ class SendOTPRequest(BaseModel):
 class VerifyOTPRequest(BaseModel):
     identifier: str
     code: str
+    challenge_id: str
+
+class ForgotPasswordRequest(BaseModel):
+    account_identifier: str = Field(..., min_length=3)
 
 class ResetPasswordRequest(BaseModel):
     account_identifier: str = Field(..., min_length=3)
     otp_code: str = Field(..., min_length=4)
+    challenge_id: str = Field(...)
     new_password: str = Field(..., min_length=6)
     authenticator_code: Optional[str] = None  # Google Authenticator TOTP or Master Recovery Key
 
@@ -170,10 +180,12 @@ class ReferralClaimRequest(BaseModel):
     referral_code: str
 
 class QuestClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     quest_id: str
 
 class CoinRedeemRequest(BaseModel):
     reward_type: str  # TOURNAMENT_PASS, WALLET_INR, VALORANT_POINTS, BGMI_UC
+    idempotency_key: Optional[str] = None
 
 class MatchReportRequest(BaseModel):
     match_id: str
@@ -185,6 +197,36 @@ class MatchDisputeRequest(BaseModel):
     match_id: str
     reason: str
     evidence_url: Optional[str] = None
+
+class MatchConfirmRequest(BaseModel):
+    evidence_url: Optional[str] = None
+    comments: Optional[str] = None
+
+class MatchResolveRequest(BaseModel):
+    action: str = Field(..., description="Action: CONFIRM_REPORTED, OVERRULE_RESULT, or VOID_REPLAY")
+    winner_id: Optional[str] = Field(None, description="Required for OVERRULE_RESULT")
+    score_a: Optional[int] = Field(None, ge=0, description="Score for player A (required for OVERRULE_RESULT)")
+    score_b: Optional[int] = Field(None, ge=0, description="Score for player B (required for OVERRULE_RESULT)")
+    resolution_notes: str = Field(..., min_length=5, description="Administrative justification for the resolution")
+    allow_restricted_winner: Optional[bool] = Field(False, description="Explicit approval required if reported winner is SUSPENDED or BANNED")
+
+    @model_validator(mode='after')
+    def validate_action_fields(self):
+        valid_actions = {"CONFIRM_REPORTED", "OVERRULE_RESULT", "VOID_REPLAY"}
+        act = (self.action or "").strip().upper()
+        if act not in valid_actions:
+            raise ValueError(f"Invalid action '{self.action}'. Must be one of: {', '.join(sorted(valid_actions))}")
+        self.action = act
+
+        if self.action == "OVERRULE_RESULT":
+            if not self.winner_id:
+                raise ValueError("winner_id is required when overruling match result.")
+            if self.score_a is None or self.score_b is None:
+                raise ValueError("score_a and score_b are required when overruling match result.")
+            if self.score_a == self.score_b:
+                raise ValueError("Ties are not permitted in elimination matches.")
+
+        return self
 
 class DepositRequest(BaseModel):
     amount_dollars: Optional[float] = None
@@ -265,6 +307,9 @@ class SectionDelegationUpdateRequest(BaseModel):
     status: Optional[str] = "ACTIVE"
     responsibilities: Optional[str] = None
 
+class RoleDeleteRequest(BaseModel):
+    reason: Optional[str] = None
+
 class CustomRoleCreateRequest(BaseModel):
     role_key: str = Field(..., min_length=2, max_length=32)
     title: str = Field(..., min_length=2, max_length=64)
@@ -278,16 +323,22 @@ class CustomRoleCreateRequest(BaseModel):
 class UserRoleUpdateRequest(BaseModel):
     role: str = Field(..., min_length=2, max_length=64)
     custom_title: Optional[str] = None
+    reason: Optional[str] = None
 
 class UserStatusUpdateRequest(BaseModel):
-    status: str = Field(..., description="ACTIVE or SUSPENDED")
+    status: str = Field(..., description="ACTIVE, SUSPENDED, or BANNED")
     reason: Optional[str] = None
+
+class LinkGuestSendOTPRequest(BaseModel):
+    email: str = Field(...)
 
 class LinkGuestRequest(BaseModel):
     new_username: str = Field(..., min_length=3, max_length=32)
     email: str = Field(...)
     password: str = Field(..., min_length=8)
     phone_number: Optional[str] = None
+    otp_code: str = Field(..., min_length=4, max_length=12)
+    challenge_id: str
 
 class RBIPaymentOrderCreateRequest(BaseModel):
     amount: float = Field(..., gt=0, description="Amount in INR (₹)")
@@ -312,11 +363,13 @@ class RBIPaymentVerifyRequest(BaseModel):
     team_name: Optional[str] = None
 
 class GoogleAuthRequest(BaseModel):
-    email: str
+    id_token: str
+    email: Optional[str] = None
     display_name: Optional[str] = None
     photo_url: Optional[str] = None
-    uid: str
-    id_token: Optional[str] = None
+    uid: Optional[str] = None
+    two_factor_code: Optional[str] = None
+    challenge_id: Optional[str] = None
 
 
 

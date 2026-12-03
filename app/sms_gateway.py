@@ -37,6 +37,8 @@ def is_sms_configured() -> bool:
 async def send_sms_otp(phone_number: str, otp_code: str) -> Dict[str, Any]:
     """
     Dispatches a real single-use 6-digit OTP code to the recipient's mobile phone.
+    Fails closed if the configured provider rejects or encounters a network error.
+    Simulation mode is strictly restricted to isolated test environments.
     """
     # Clean phone number (strip +91, spaces, dashes)
     clean_phone = re.sub(r'[^0-9]', '', phone_number)
@@ -49,6 +51,8 @@ async def send_sms_otp(phone_number: str, otp_code: str) -> Dict[str, Any]:
             "status": "INVALID_PHONE_NUMBER",
             "message": "Mobile number must be a valid 10-digit Indian number."
         }
+
+    masked_phone = clean_phone[:3] + "..." + clean_phone[-4:] if len(clean_phone) > 7 else clean_phone
 
     # 1. Fast2SMS Gateway (Primary India Route)
     if FAST2SMS_API_KEY and not FAST2SMS_API_KEY.startswith("your_"):
@@ -67,12 +71,22 @@ async def send_sms_otp(phone_number: str, otp_code: str) -> Dict[str, Any]:
                 res = await client.post(url, headers=headers, json=payload)
                 data = res.json()
                 if data.get("return") is True:
-                    logger.info(f"[SMS DISPATCH SUCCESS]: Dispatched OTP via Fast2SMS to +91 {clean_phone}")
+                    logger.info(f"[SMS DISPATCH SUCCESS]: Dispatched OTP via Fast2SMS to +91 {masked_phone}")
                     return {"success": True, "provider": "Fast2SMS", "message": "OTP delivered via SMS."}
                 else:
-                    logger.error(f"[SMS ERROR]: Fast2SMS response: {data}")
+                    logger.error(f"[SMS ERROR]: Fast2SMS rejection: {data}")
+                    return {
+                        "success": False,
+                        "status": "PROVIDER_ERROR",
+                        "message": f"Fast2SMS delivery failed: {data.get('message', 'Rejected by gateway')}"
+                    }
         except Exception as e:
             logger.error(f"[SMS ERROR]: Failed to send via Fast2SMS: {e}")
+            return {
+                "success": False,
+                "status": "PROVIDER_ERROR",
+                "message": "Fast2SMS telecom service unreachable."
+            }
 
     # 2. MSG91 Gateway (Enterprise Route)
     if MSG91_AUTH_KEY and not MSG91_AUTH_KEY.startswith("your_"):
@@ -81,16 +95,41 @@ async def send_sms_otp(phone_number: str, otp_code: str) -> Dict[str, Any]:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 res = await client.post(url)
                 if res.status_code == 200:
-                    logger.info(f"[SMS DISPATCH SUCCESS]: Dispatched OTP via MSG91 to +91 {clean_phone}")
+                    logger.info(f"[SMS DISPATCH SUCCESS]: Dispatched OTP via MSG91 to +91 {masked_phone}")
                     return {"success": True, "provider": "MSG91", "message": "OTP delivered via SMS."}
+                else:
+                    logger.error(f"[SMS ERROR]: MSG91 response status {res.status_code}")
+                    return {
+                        "success": False,
+                        "status": "PROVIDER_ERROR",
+                        "message": f"MSG91 delivery failed with status {res.status_code}."
+                    }
         except Exception as e:
             logger.error(f"[SMS ERROR]: Failed to send via MSG91: {e}")
+            return {
+                "success": False,
+                "status": "PROVIDER_ERROR",
+                "message": "MSG91 telecom service unreachable."
+            }
 
-    # 3. Development / Sandbox Mode (Logged safely on server)
-    logger.info(f"[SMS GATEWAY SANDBOX]: Dispatched OTP: {otp_code} to +91 {clean_phone}. Set FAST2SMS_API_KEY in .env for live telecom delivery.")
+    # 3. Development / Sandbox Mode (Strictly gated behind isolated test mode)
+    is_test_mode = (
+        os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true" or
+        os.environ.get("ENABLE_SANDBOX_SMS_SIMULATION") == "true"
+    )
+    if is_test_mode:
+        logger.info(f"[SMS GATEWAY SANDBOX]: Simulated telecom dispatch to +91 {masked_phone}.")
+        return {
+            "success": True,
+            "provider": "SANDBOX_SIMULATION",
+            "message": f"Verification code simulated for +91 {masked_phone}.",
+            "is_sandbox": True
+        }
+
+    # Live production without configured provider: fail closed
+    logger.warning(f"[SMS ERROR]: Live SMS provider is not configured. Delivery aborted for +91 {masked_phone}.")
     return {
-        "success": True,
-        "provider": "SANDBOX_SIMULATION",
-        "message": f"OTP generated securely. Code: {otp_code} (Set FAST2SMS_API_KEY for live phone delivery)",
-        "is_sandbox": True
+        "success": False,
+        "status": "GATEWAY_UNCONFIGURED",
+        "message": "SMS delivery service is unconfigured. Please contact support."
     }

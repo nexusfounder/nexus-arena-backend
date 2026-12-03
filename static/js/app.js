@@ -43,6 +43,11 @@ function classifyHost(hostname) {
     if (h === 'localhost' || h === '127.0.0.1') {
         return 'LOCAL_DEV';
     }
+    if (h === 'nexusgamingarena.online' ||
+        h === 'www.nexusgamingarena.online' ||
+        h === 'nexus-arena-backend.onrender.com') {
+        return 'PRODUCTION';
+    }
     if (h === 'nexus-gaming-arena-28be9.web.app' || 
         h === 'nexus-gaming-arena-28be9.firebaseapp.com') {
         return 'FIREBASE_PROD';
@@ -1460,16 +1465,8 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
     const lockoutKey = `nexus_lockout_${uLower}`;
     const attemptsKey = `nexus_attempts_${uLower}`;
 
-    // Never lock out admin on development/staging environments
-    if (uLower === 'admin' || uLower === 'admin@nexusarena.gg') {
-        try {
-            localStorage.removeItem(lockoutKey);
-            localStorage.removeItem(attemptsKey);
-        } catch(e) {}
-    }
-
     const lockoutExpiry = parseInt(localStorage.getItem(lockoutKey) || "0");
-    if (now < lockoutExpiry && uLower !== 'admin' && uLower !== 'admin@nexusarena.gg') {
+    if (now < lockoutExpiry) {
         const remainingSecs = Math.ceil((lockoutExpiry - now) / 1000);
         const mins = Math.floor(remainingSecs / 60);
         const secs = remainingSecs % 60;
@@ -1479,7 +1476,6 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
     }
 
     const recordFailedAttempt = (customMsg = "") => {
-        if (uLower === 'admin' || uLower === 'admin@nexusarena.gg') return;
         let attempts = parseInt(localStorage.getItem(attemptsKey) || "0") + 1;
         localStorage.setItem(attemptsKey, attempts.toString());
         if (attempts >= 5) {
@@ -1500,7 +1496,8 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
             body: JSON.stringify({
                 username_or_email: u,
                 password: p,
-                two_factor_code: c2fa || null
+                two_factor_code: c2fa || null,
+                challenge_id: c2fa ? (window._current2FAChallengeId || null) : null
             })
         });
 
@@ -1541,6 +1538,7 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
                 window._current2FALoginUserId = data.user_id || "";
                 window._current2FALoginIdentifier = data.identifier || data.email || u;
                 window._current2FAMethod = data.method || "OTP";
+                window._current2FAChallengeId = data.challenge_id || null;
 
                 const landingBox = document.getElementById("landing-login-2fa-container");
                 if (landingBox) landingBox.classList.remove("hidden");
@@ -1550,17 +1548,28 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
                 const labelEl = document.getElementById("login-2fa-label");
                 const inputEl = document.getElementById("login-2fa-code");
                 const resendBtn = document.getElementById("btn-resend-login-2fa");
+                const landingLabelEl = document.getElementById("landing-login-2fa-label");
+                const landingInputEl = document.getElementById("landing-login-2fa-code");
+                const landingResendBtn = document.getElementById("btn-resend-landing-2fa");
                 const demoChip = document.getElementById("login-2fa-demo-chip");
 
                 if (data.method === "OTP") {
-                    if (labelEl) labelEl.innerHTML = `<i class="fa-solid fa-mobile-screen text-cyan-400"></i> SMS / Email 2FA Security OTP`;
+                    const otpLabelHtml = `<i class="fa-solid fa-mobile-screen text-cyan-400"></i> SMS / Email 2FA Security OTP`;
+                    if (labelEl) labelEl.innerHTML = otpLabelHtml;
+                    if (landingLabelEl) landingLabelEl.innerHTML = otpLabelHtml;
                     if (inputEl) inputEl.placeholder = "Enter 6-digit OTP code";
+                    if (landingInputEl) landingInputEl.placeholder = "Enter 6-digit OTP code";
                     if (resendBtn) resendBtn.classList.remove("hidden");
+                    if (landingResendBtn) landingResendBtn.classList.remove("hidden");
                     showToast(data.message || "Enter the 6-digit security OTP sent to your contact", "info");
                 } else {
-                    if (labelEl) labelEl.innerHTML = `<i class="fa-solid fa-shield-halved text-cyan-400"></i> Google Authenticator (TOTP)`;
+                    const totpLabelHtml = `<i class="fa-solid fa-shield-halved text-cyan-400"></i> Google Authenticator (TOTP)`;
+                    if (labelEl) labelEl.innerHTML = totpLabelHtml;
+                    if (landingLabelEl) landingLabelEl.innerHTML = totpLabelHtml;
                     if (inputEl) inputEl.placeholder = "Enter 6-digit app code";
+                    if (landingInputEl) landingInputEl.placeholder = "000000 or backup code";
                     if (resendBtn) resendBtn.classList.add("hidden");
+                    if (landingResendBtn) landingResendBtn.classList.add("hidden");
                     showToast("Enter your 6-digit Authenticator code", "info");
                 }
 
@@ -1568,11 +1577,15 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
                     demoChip.classList.add("hidden");
                 }
 
-                if (inputEl) inputEl.focus();
+                const modalEl = document.getElementById("modal-login");
+                const isModalOpen = modalEl && !modalEl.classList.contains("hidden");
+                const focusTarget = isModalOpen ? (inputEl || landingInputEl) : (landingInputEl || inputEl);
+                if (focusTarget) focusTarget.focus();
                 return false;
             }
 
             if (data.user) {
+                window._current2FAChallengeId = null;
                 localStorage.removeItem(lockoutKey);
                 localStorage.removeItem(attemptsKey);
                 state.token = data.token;
@@ -16432,9 +16445,9 @@ window.deleteTickerItem = deleteTickerItem;
 
 // Autofill 2FA eliminated for security (no demo/autofill OTP in production)
 
-async function resendLogin2FAOTP() {
+async function resendLogin2FAOTP(btnEl = null) {
     if (typeof playCyberSound === 'function') playCyberSound('click');
-    const btn = document.getElementById("btn-resend-login-2fa");
+    const btn = (btnEl && btnEl.tagName) ? btnEl : document.getElementById("btn-resend-login-2fa");
     if (btn) {
         btn.disabled = true;
         btn.innerText = "Sending...";
@@ -16445,11 +16458,15 @@ async function resendLogin2FAOTP() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 user_id: window._current2FALoginUserId || null,
-                identifier: window._current2FALoginIdentifier || null
+                identifier: window._current2FALoginIdentifier || null,
+                challenge_id: window._current2FAChallengeId || null
             })
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
+            if (data.challenge_id) {
+                window._current2FAChallengeId = data.challenge_id;
+            }
             showToast("📲 Fresh 2FA OTP code dispatched!", "success");
             const demoChip = document.getElementById("login-2fa-demo-chip");
             const inputEl = document.getElementById("login-2fa-code");

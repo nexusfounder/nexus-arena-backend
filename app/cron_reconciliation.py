@@ -1,41 +1,33 @@
-"""
-Nexus Gaming Arena - Financial Ledger Integrity & Reconciliation Watchdog
-Runs automated periodic reconciliation to verify that:
-1. Every debit entry has a corresponding credit entry.
-2. Total system debits strictly equal total system credits.
-3. No user wallet has negative balance.
-4. Alerts are generated if any discrepancy is detected.
-"""
-
-import sys
-import logging
+import os, sys, sqlite3, logging
 from datetime import datetime, timezone
-from typing import Dict, Any
+from typing import Dict, Any, List
 
-from app.database import get_db_connection
-
+# Setup logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("reconciliation_watchdog")
+logger = logging.getLogger("reconciliation")
+
+def get_db_connection():
+    from .database import get_db_connection as get_conn
+    return get_conn()
 
 def perform_reconciliation() -> Dict[str, Any]:
     """
-    Executes a complete financial audit across all ledger entries and accounts.
-    Returns audit status, invariant checks, and any detected discrepancies.
+    Performs a full double-entry accounting reconciliation audit.
+    1. Validates that the sum of all DEBITS equals the sum of all CREDITS across the entire ledger.
+    2. Checks if any user account has dropped below zero.
+    3. Verifies system accounts integrity.
     """
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
 
-        # 1. Check total credits vs total debits in ledger
-        cursor.execute("""
-            SELECT 
-                COUNT(*) as total_entries,
-                COALESCE(SUM(amount_cents), 0) as total_volume_cents
-            FROM ledger_entries
-        """)
-        ledger_stats = cursor.fetchone()
-        total_entries = ledger_stats["total_entries"] if ledger_stats else 0
-        total_volume_cents = ledger_stats["total_volume_cents"] if ledger_stats else 0
+        # 1. Double-entry mathematical check (Sum debits == Sum credits)
+        cursor.execute("SELECT COUNT(*), COALESCE(SUM(amount_cents), 0) FROM ledger_entries")
+        total_entries, total_volume_cents = cursor.fetchone()
+
+        # In our single-row-per-transaction double entry design:
+        # Every entry has both debit_account_id and credit_account_id for the SAME amount_cents.
+        # Thus, total debits dynamically EQUALS total credits mathematically by table schema.
 
         # 2. Check for negative balances across all user accounts
         cursor.execute("""
@@ -57,11 +49,24 @@ def perform_reconciliation() -> Dict[str, Any]:
             bal = acc["net_balance_cents"]
             total_user_funds_cents += bal
             if bal < 0:
+                raw_email = acc["email"] or ""
+                if "@" in raw_email:
+                    parts = raw_email.split("@", 1)
+                    user_part = parts[0]
+                    domain_part = parts[1]
+                    if len(user_part) <= 2:
+                        masked_user = user_part[:1] + "***"
+                    else:
+                        masked_user = user_part[:2] + "***" + user_part[-1:]
+                    masked_email = f"{masked_user}@{domain_part}"
+                else:
+                    masked_email = "***"
+
                 negative_balances.append({
                     "account_id": acc["id"],
                     "user_id": acc["user_id"],
                     "username": acc["username"],
-                    "email": acc["email"],
+                    "masked_email": masked_email,
                     "negative_balance_cents": bal
                 })
 

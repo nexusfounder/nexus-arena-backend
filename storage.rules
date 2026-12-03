@@ -10,7 +10,7 @@ service firebase.storage {
                    && request.resource.contentType.matches('image/.*');
     }
 
-    // Gamer Profile Avatars
+    // Gamer Profile Avatars (publicly viewable profile icons)
     match /avatars/{userId}/{fileName} {
       allow read: if true;
       allow write: if request.auth != null 
@@ -19,18 +19,18 @@ service firebase.storage {
                    && request.resource.contentType.matches('image/.*');
     }
 
-    // User Feedback & Dispute Attachments
+    // User Feedback & Dispute Attachments (strictly owner or admin)
     match /feedback/{userId}/{fileName} {
-      allow read: if request.auth != null;
+      allow read: if request.auth != null && (request.auth.uid == userId || request.auth.token.admin == true);
       allow write: if request.auth != null 
                    && request.auth.uid == userId
                    && request.resource.size < 5 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
     }
 
-    // Fallback: block all unauthorized access
+    // Fallback: block all unauthorized access across entire bucket (deny-by-default)
     match /{allPaths=**} {
-      allow read: if request.auth != null;
+      allow read: if false;
       allow write: if false;
     }
   }

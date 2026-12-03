@@ -31,10 +31,26 @@ FIREBASE_WEB_APP_ID: str = os.environ.get(
     "1:200763746255:web:0bec6f19476e5cccb214ba"
 )
 
+def is_server_auth_configured() -> bool:
+    """
+    Validates presence of private server-side credentials for administrative Firebase access.
+    Private server credentials must strictly be provided via environment variables.
+    Fails closed if private credentials are not configured.
+    """
+    return bool(
+        os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or
+        os.environ.get("FIREBASE_SERVICE_ACCOUNT_KEY") or
+        os.environ.get("FIREBASE_ADMIN_AUTH_TOKEN")
+    )
+
 def get_firebase_client_config() -> Dict[str, str]:
-    """Returns the client-side configuration for Firebase SDK v10."""
+    """
+    Returns the public client-side configuration for Firebase Web SDK v10.
+    NOTE: Firebase Web API keys are public client identifiers (not private secrets).
+    Private server operations strictly require is_server_auth_configured().
+    """
     return {
-        "apiKey": os.environ.get("FIREBASE_API_KEY", "AIzaSyD6UpsXLrSprM3yznvM5h8ws7-6pjhDM5k"),
+        "apiKey": os.environ.get("FIREBASE_API_KEY", "AIzaSyD6UpsXLrSprM3yznvM5h8ws7-6pjhDM5k").strip(),
         "authDomain": f"{FIREBASE_PROJECT_ID}.firebaseapp.com",
         "databaseURL": FIREBASE_DATABASE_URL,
         "projectId": FIREBASE_PROJECT_ID,
@@ -48,8 +64,9 @@ def sync_tournament_to_realtime(tournament_id: str, data: Dict[str, Any]) -> boo
     """
     Synchronizes a tournament object to Firebase Realtime Database at /live_tournaments/{tournament_id}.json.
     Allows all connected players to see instant real-time lobby updates.
+    Fails closed if server authentication is not configured.
     """
-    if not FIREBASE_DATABASE_URL:
+    if not FIREBASE_DATABASE_URL or not is_server_auth_configured():
         return False
 
     url = f"{FIREBASE_DATABASE_URL.rstrip('/')}/live_tournaments/{tournament_id}.json"
@@ -70,8 +87,9 @@ def sync_tournament_to_realtime(tournament_id: str, data: Dict[str, Any]) -> boo
 def broadcast_live_announcement(title: str, message: str, level: str = "INFO") -> Optional[str]:
     """
     Pushes a live esports broadcast announcement to /live_announcements.json.
+    Fails closed if server authentication is not configured.
     """
-    if not FIREBASE_DATABASE_URL:
+    if not FIREBASE_DATABASE_URL or not is_server_auth_configured():
         return None
 
     import time

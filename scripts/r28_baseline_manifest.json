@@ -1,0 +1,71 @@
+{
+  "manifest_version": "1.0.0",
+  "baseline_id": "r28_20261121_154500",
+  "canonical_count": 16,
+  "files": {
+    "index.html": {
+      "size": 653979,
+      "sha256": "d03cd663c9c5f4a7bebeb1f6d1ec6cf5cd725982f858a27c39b563f251daf270"
+    },
+    "manifest.json": {
+      "size": 818,
+      "sha256": "efaa97cce6eaf2f31afe8377207b85825abbb2ea74d9e031989899faef3f6d47"
+    },
+    "robots.txt": {
+      "size": 116,
+      "sha256": "67e888f53fa4784c4bc9ca128650ea035052727bdc15d61f067fd9f0e0c400ad"
+    },
+    "sitemap.xml": {
+      "size": 273,
+      "sha256": "c48524729473c3c2312163033275ad20f7566150ca9805a769d7823710d3abbf"
+    },
+    "static/css/style.css": {
+      "size": 57629,
+      "sha256": "5635abde7f75e21800da1115bc54232f6d4be9c97dd3f5e066d004d218f00670"
+    },
+    "static/icons/icon-192.png": {
+      "size": 1955,
+      "sha256": "4a34e8fcfb6e94d9e053c22fff79f4128a61b5607a35aa72a8a10eae727c8cef"
+    },
+    "static/icons/icon-512.png": {
+      "size": 5827,
+      "sha256": "a5afc2a17be7c4ebd56455951df1bcd738e99504a70298991f9af43e2afa9845"
+    },
+    "static/icons/icon-maskable-512.png": {
+      "size": 5827,
+      "sha256": "a5afc2a17be7c4ebd56455951df1bcd738e99504a70298991f9af43e2afa9845"
+    },
+    "static/js/app.js": {
+      "size": 881165,
+      "sha256": "cf3c0b54f56291f8f2a6f0c515b19f2a9b0d0c3e5e84ba8eb53f25ec491ac05c"
+    },
+    "static/js/login-wave.js": {
+      "size": 11440,
+      "sha256": "48090044f905f125c54ceb8d152372b7fabd1dd66077cb7c8ae03027cc8ad94c"
+    },
+    "static/js/three.min.js": {
+      "size": 603445,
+      "sha256": "9274bbcec8d96168626c732b5d31c775aa8cfb7eaa0599bec0c175908a2c1ce2"
+    },
+    "static/manifest.json": {
+      "size": 818,
+      "sha256": "efaa97cce6eaf2f31afe8377207b85825abbb2ea74d9e031989899faef3f6d47"
+    },
+    "static/robots.txt": {
+      "size": 116,
+      "sha256": "67e888f53fa4784c4bc9ca128650ea035052727bdc15d61f067fd9f0e0c400ad"
+    },
+    "static/sitemap.xml": {
+      "size": 273,
+      "sha256": "c48524729473c3c2312163033275ad20f7566150ca9805a769d7823710d3abbf"
+    },
+    "static/sw.js": {
+      "size": 2352,
+      "sha256": "d695b64509e40dccee65ba49d6f051ec37cccd99c442802f938b76295574acf9"
+    },
+    "sw.js": {
+      "size": 2352,
+      "sha256": "d695b64509e40dccee65ba49d6f051ec37cccd99c442802f938b76295574acf9"
+    }
+  }
+}

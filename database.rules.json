@@ -1,79 +1,79 @@
 {
   "rules": {
     "cloud_sync": {
-      ".read": true,
-      ".write": true
-    },
-    "live_tournaments": {
-      ".read": true,
-      ".write": "auth != null && (root.child('admins').child(auth.uid).exists() || auth.token.admin === true)",
-      ".indexOn": ["status", "game", "created_at"]
-    },
-    "tournaments": {
-      ".read": true,
-      ".write": "auth != null && (root.child('admins').child(auth.uid).exists() || auth.token.admin === true)",
-      ".indexOn": ["status", "game", "created_at"]
-    },
-    "matches": {
-      ".read": true,
-      ".write": "auth != null",
-      ".indexOn": ["tournament_id", "status"]
-    },
-    "leaderboard": {
-      ".read": true,
-      ".write": "auth != null && (root.child('admins').child(auth.uid).exists() || auth.token.admin === true)",
-      ".indexOn": ["score", "rank"]
-    },
-    "moogold_catalog": {
-      ".read": true,
-      ".write": "auth != null && (root.child('admins').child(auth.uid).exists() || auth.token.admin === true)"
-    },
-    "moogold_orders": {
-      "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists())",
-        ".write": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists())"
-      }
-    },
-    "users": {
-      "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists())",
-        ".write": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists())"
-      }
-    },
-    "wallets": {
-      "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists())",
-        ".write": false
-      }
+      ".read": false,
+      ".write": false
     },
     "user_active_session": {
       "$uid": {
-        ".read": true,
-        ".write": true
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+        ".write": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))"
       }
     },
     "user_sessions": {
       "$uid": {
-        ".read": true,
-        ".write": true
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+        ".write": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))"
+      }
+    },
+    "users": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+        ".write": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))"
+      }
+    },
+    "wallets": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+        ".write": false
+      }
+    },
+    "admins": {
+      ".read": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+      ".write": false
+    },
+    "live_tournaments": {
+      ".read": true,
+      ".write": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+      ".indexOn": ["status", "game", "created_at"]
+    },
+    "tournaments": {
+      ".read": true,
+      ".write": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+      ".indexOn": ["status", "game", "created_at"]
+    },
+    "matches": {
+      ".read": true,
+      ".write": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+      ".indexOn": ["tournament_id", "status"]
+    },
+    "leaderboard": {
+      ".read": true,
+      ".write": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+      ".indexOn": ["score", "rank"]
+    },
+    "moogold_catalog": {
+      ".read": true,
+      ".write": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))"
+    },
+    "moogold_orders": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
+        ".write": "auth != null && (auth.uid === $uid || auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))"
       }
     },
     "feedback": {
-      ".read": "auth != null && (root.child('admins').child(auth.uid).exists() || auth.token.admin === true)",
+      ".read": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))",
       "$feedbackId": {
-        ".read": "auth != null && (root.child('admins').child(auth.uid).exists() || data.child('user_id').val() === auth.uid)",
-        ".write": "auth != null"
+        ".read": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true) || data.child('user_id').val() === auth.uid)",
+        ".write": "auth != null && (!data.exists() || data.child('user_id').val() === auth.uid)"
       }
     },
     "match_proofs": {
       "$matchId": {
         ".read": "auth != null",
-        ".write": "auth != null"
+        ".write": "auth != null && (auth.token.admin === true || (root.child('admins').child(auth.uid).exists() && root.child('admins').child(auth.uid).val() === true))"
       }
-    },
-    "admins": {
-      ".read": "auth != null && root.child('admins').child(auth.uid).exists()",
-      ".write": false
     }
   }
 }

@@ -10,6 +10,7 @@ import hashlib
 import time
 import json
 import base64
+import secrets
 import logging
 from typing import Dict, Any, List, Optional
 import urllib.request
@@ -18,10 +19,10 @@ import urllib.error
 logger = logging.getLogger("moogold")
 
 # Default or Environment Configuration
-MOOGOLD_BASE_URL = os.environ.get("MOOGOLD_BASE_URL", "https://moogold.com/wp-json/v1/api")
-MOOGOLD_PARTNER_ID = os.environ.get("MOOGOLD_PARTNER_ID", "NX_PARTNER_DEMO_2026")
-MOOGOLD_SECRET_KEY = os.environ.get("MOOGOLD_SECRET_KEY", "nx_sec_live_moogold_bkc_mumbai_9982")
-MOOGOLD_MODE = os.environ.get("MOOGOLD_MODE", "sandbox") # "sandbox" or "live"
+MOOGOLD_BASE_URL: str = os.environ.get("MOOGOLD_BASE_URL", "https://moogold.com/wp-json/v1/api")
+MOOGOLD_PARTNER_ID: Optional[str] = os.environ.get("MOOGOLD_PARTNER_ID", "").strip() or None
+MOOGOLD_SECRET_KEY: Optional[str] = os.environ.get("MOOGOLD_SECRET_KEY", "").strip() or None
+MOOGOLD_MODE: str = os.environ.get("MOOGOLD_MODE", "sandbox").strip().lower() # "sandbox" or "live"
 
 # Comprehensive Game Catalog with INR Pricing & Diamond/Coin Tiers
 MOOGOLD_CATALOG: Dict[str, Dict[str, Any]] = {
@@ -139,21 +140,29 @@ MOOGOLD_CATALOG: Dict[str, Dict[str, Any]] = {
 }
 
 
-def get_basic_auth_header(partner_id: str, secret_key: str) -> str:
-    """Generate HTTP Basic Auth header value."""
-    creds = f"{partner_id}:{secret_key}"
+def get_basic_auth_header(partner_id: Optional[str] = None, secret_key: Optional[str] = None) -> str:
+    """Generate HTTP Basic Auth header value. Fails closed if credentials are missing."""
+    pid = (partner_id or MOOGOLD_PARTNER_ID or "").strip()
+    skey = (secret_key or MOOGOLD_SECRET_KEY or "").strip()
+    if not pid or not skey:
+        raise ValueError("MooGold credentials not configured. Basic auth header generation cannot proceed.")
+    creds = f"{pid}:{skey}"
     encoded = base64.b64encode(creds.encode("utf-8")).decode("utf-8")
     return f"Basic {encoded}"
 
 
-def generate_moogold_signature(payload_str: str, timestamp: int, path: str, secret_key: str) -> str:
+def generate_moogold_signature(payload_str: str, timestamp: int, path: str, secret_key: Optional[str] = None) -> str:
     """
     Generate MooGold HMAC-SHA256 signature according to partner specs:
     hash_hmac('SHA256', Payload + Timestamp + Path, SECRET_KEY)
+    Fails closed if the secret key is missing or empty.
     """
+    skey = (secret_key or MOOGOLD_SECRET_KEY or "").strip()
+    if not skey:
+        raise ValueError("MooGold secret key is not configured. Request signing cannot proceed.")
     string_to_sign = f"{payload_str}{timestamp}{path}"
     return hmac.new(
-        secret_key.encode("utf-8"),
+        skey.encode("utf-8"),
         string_to_sign.encode("utf-8"),
         hashlib.sha256
     ).hexdigest()
@@ -228,18 +237,10 @@ def create_moogold_order(
         payload_dict["Zone ID"] = zone_id
 
     payload_json = json.dumps(payload_dict, separators=(',', ':'))
-    auth_signature = generate_moogold_signature(payload_json, timestamp, path, skey)
-    basic_auth = get_basic_auth_header(pid, skey)
+    is_sandbox = MOOGOLD_MODE == "sandbox" or (bool(pid) and pid.startswith("NX_PARTNER_DEMO"))
 
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": basic_auth,
-        "timestamp": str(timestamp),
-        "auth": auth_signature
-    }
-
-    # In sandbox or demo environment
-    if MOOGOLD_MODE == "sandbox" or pid.startswith("NX_PARTNER_DEMO"):
+    # In sandbox or demo environment with unconfigured live partner
+    if is_sandbox and (not pid or not skey or pid.startswith("NX_PARTNER_DEMO")):
         logger.info(f"[MooGold Sandbox] Order created: {order_id} for {game['name']} - {pkg['title']}")
         return {
             "status": "success",
@@ -256,6 +257,20 @@ def create_moogold_order(
             "timestamp": timestamp,
             "receipt_code": f"TXN-MG-{secrets.token_hex(6).upper()}"
         }
+
+    # Live connection strictly requires non-empty partner credentials
+    if not pid or not skey:
+        raise ValueError("MooGold partner credentials (MOOGOLD_PARTNER_ID, MOOGOLD_SECRET_KEY) are not configured. Cannot process live orders.")
+
+    auth_signature = generate_moogold_signature(payload_json, timestamp, path, skey)
+    basic_auth = get_basic_auth_header(pid, skey)
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": basic_auth,
+        "timestamp": str(timestamp),
+        "auth": auth_signature
+    }
 
     # In live production, dispatch HTTP POST to MooGold
     try:
@@ -303,23 +318,28 @@ def create_moogold_order(
 
 def get_moogold_balance(partner_id: Optional[str] = None, secret_key: Optional[str] = None) -> Dict[str, Any]:
     """Retrieve reseller account balance from MooGold."""
-    pid = partner_id or MOOGOLD_PARTNER_ID
-    skey = secret_key or MOOGOLD_SECRET_KEY
-    timestamp = int(time.time())
-    path = "user/balance"
+    pid = (partner_id or MOOGOLD_PARTNER_ID or "").strip()
+    skey = (secret_key or MOOGOLD_SECRET_KEY or "").strip()
+    is_sandbox = MOOGOLD_MODE == "sandbox" or (bool(pid) and pid.startswith("NX_PARTNER_DEMO"))
 
-    payload_json = json.dumps({"path": path})
-    auth_sig = generate_moogold_signature(payload_json, timestamp, path, skey)
-
-    if MOOGOLD_MODE == "sandbox" or pid.startswith("NX_PARTNER_DEMO"):
+    if is_sandbox and (not pid or not skey or pid.startswith("NX_PARTNER_DEMO")):
         return {
             "status": "success",
-            "partner_id": pid,
+            "partner_id": pid or "SANDBOX_MOCK",
             "currency": "USD",
             "balance": 1540.50,
             "balance_inr": 133250.00,
             "mode": "SANDBOX_ACTIVE"
         }
+
+    if not pid or not skey:
+        raise ValueError("MooGold partner credentials (MOOGOLD_PARTNER_ID, MOOGOLD_SECRET_KEY) are not configured. Cannot retrieve live balance.")
+
+    timestamp = int(time.time())
+    path = "user/balance"
+
+    payload_json = json.dumps({"path": path})
+    auth_sig = generate_moogold_signature(payload_json, timestamp, path, skey)
 
     try:
         url = f"{MOOGOLD_BASE_URL}/{path}"

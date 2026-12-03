@@ -136,8 +136,10 @@ def tokenize_card_coft(card_number: str, card_expiry: str, card_brand: str = "Ru
 # =============================================================================
 # 4. RBI-COMPLIANT ORDER CREATION & SIGNATURE VERIFICATION
 # =============================================================================
-RAZORPAY_TEST_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "rzp_test_NEXUSARENA2026")
-RAZORPAY_TEST_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "secret_rbi_compliant_pa_key_998877")
+RAZORPAY_KEY_ID: Optional[str] = os.environ.get("RAZORPAY_KEY_ID", "").strip() or None
+RAZORPAY_KEY_SECRET: Optional[str] = os.environ.get("RAZORPAY_KEY_SECRET", "").strip() or None
+RAZORPAY_TEST_KEY_ID: Optional[str] = RAZORPAY_KEY_ID
+RAZORPAY_TEST_KEY_SECRET: Optional[str] = RAZORPAY_KEY_SECRET
 
 def create_rbi_payment_order(
     amount_inr: float,
@@ -196,7 +198,10 @@ def verify_rbi_payment_signature(
     if allow_sandbox and (signature.startswith("sim_sig_") or signature.startswith("sandbox_")):
         return True
     
-    effective_secret = secret or os.environ.get("RAZORPAY_KEY_SECRET") or RAZORPAY_TEST_KEY_SECRET
+    effective_secret = (secret or os.environ.get("RAZORPAY_KEY_SECRET", "") or RAZORPAY_KEY_SECRET or "").strip()
+    if not effective_secret:
+        # Fail closed: never verify payment signatures with empty or unconfigured secrets
+        return False
     data = f"{order_id}|{payment_id}".encode('utf-8')
     expected_sig = hmac.new(effective_secret.encode('utf-8'), data, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected_sig, signature)

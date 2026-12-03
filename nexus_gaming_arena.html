@@ -335,10 +335,15 @@
                                 </div>
 
                                 <div id="landing-login-2fa-container" class="space-y-1 hidden">
-                                    <label class="text-xs font-rajdhani font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
-                                        <i class="fa-solid fa-key"></i> 2FA Authenticator Code
-                                    </label>
-                                    <input type="text" id="landing-login-2fa-code" maxlength="20" placeholder="000000 or backup code" onkeydown="if(event.key==='Enter'){event.preventDefault(); handleLandingLogin(event);}" class="w-full min-h-[44px] bg-[#080b12] border border-cyan-500/60 rounded-xl px-3 py-1.5 sm:py-2 text-xs text-center font-mono text-cyan-400 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/50 outline-none">
+                                    <div class="flex items-center justify-between">
+                                        <label id="landing-login-2fa-label" class="text-xs font-rajdhani font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                                            <i class="fa-solid fa-key"></i> 2FA Authenticator Code
+                                        </label>
+                                        <button type="button" id="btn-resend-landing-2fa" onclick="resendLogin2FAOTP(this)" class="hidden text-[11px] font-bold text-amber-400 hover:underline cursor-pointer">
+                                            Resend OTP
+                                        </button>
+                                    </div>
+                                    <input type="text" id="landing-login-2fa-code" maxlength="24" placeholder="000000 or backup code" onkeydown="if(event.key==='Enter'){event.preventDefault(); handleLandingLogin(event);}" class="w-full min-h-[44px] bg-[#080b12] border border-cyan-500/60 rounded-xl px-3 py-1.5 sm:py-2 text-xs text-center font-mono text-cyan-400 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400/50 outline-none">
                                 </div>
 
                                 <!-- Remember Me Checkbox -->

@@ -15,9 +15,23 @@ echo.
 :: Refresh PATH from Registry to detect Node & Firebase
 set "PATH=%SystemRoot%\system32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0\;C:\Program Files\nodejs\;%APPDATA%\npm;%PATH%"
 
-:: Always synchronize and prepare latest dist folder
-python -c "import shutil, pathlib; d=pathlib.Path('dist'); d.mkdir(exist_ok=True); (d/'static'/'css').mkdir(parents=True, exist_ok=True); (d/'static'/'js').mkdir(parents=True, exist_ok=True); shutil.copy('nexus_gaming_arena.html', d/'index.html'); [shutil.copy(f, d/'static'/'css'/f.name) for f in pathlib.Path('static/css').glob('*.*')]; [shutil.copy(f, d/'static'/'js'/f.name) for f in pathlib.Path('static/js').glob('*.*')]; shutil.copy('static/manifest.json', d/'static/manifest.json')"
-echo [✓] Production dist folder synchronized and ready!
+:: Step 0: Reproducible Build & Pre-Deployment Hygiene Gatekeeper
+:: Note: firebase.json registers scripts/predeploy_gate.js as an official
+:: predeploy hook under "hosting". This ensures direct CLI deployments ("firebase deploy --only hosting")
+:: strictly enforce the reproducible build and hygiene check in a cross-platform manner. Step 0 provides an early local fail-fast
+:: check prior to Firebase authentication. build_hosting_dist.py is idempotent, non-recursive, and never calls deploy.
+echo [*] Building pristine hosting distribution and verifying artifact hygiene...
+node scripts/predeploy_gate.js
+if %errorlevel% neq 0 (
+    echo.
+    echo ======================================================================
+    echo [!] DEPLOYMENT ABORTED: Distribution build or artifact hygiene check failed.
+    echo     Please fix the reported security findings before deploying.
+    echo ======================================================================
+    pause
+    exit /b %errorlevel%
+)
+echo [OK] Production dist folder built, verified, and ready!
 
 :: Step 1: Firebase Login Check
 echo [*] Checking Google Firebase Authentication...
