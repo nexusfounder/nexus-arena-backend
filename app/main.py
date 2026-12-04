@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import re
 import os
 import sys
@@ -134,8 +135,10 @@ app.add_middleware(
 # Mount Static Files & Templates
 STATIC_DIR = BASE_DIR / "static"
 TEMPLATES_DIR = BASE_DIR / "templates"
-STATIC_DIR.mkdir(parents=True, exist_ok=True)
-TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
+from .config import resolve_nexus_env as _resolve_nexus_env_import
+if _resolve_nexus_env_import() != "production":
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
+    TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -7184,23 +7187,66 @@ def update_admin_credentials_route(
 # 22. FIREBASE STORAGE & REALTIME DATABASE ENDPOINTS
 # ==========================================
 
+_HEALTH_CACHE_LOCK = threading.Lock()
+_HEALTH_LAST_PROBE_TS: float = 0.0
+_HEALTH_LAST_DB_OK: Optional[bool] = None
+_HEALTH_CACHE_TTL_SECONDS: float = 15.0
+
+
+def _reset_health_cache(db_ok: Optional[bool] = None, verified_ts: Optional[float] = None) -> None:
+    global _HEALTH_LAST_PROBE_TS, _HEALTH_LAST_DB_OK
+    with _HEALTH_CACHE_LOCK:
+        _HEALTH_LAST_DB_OK = db_ok
+        _HEALTH_LAST_PROBE_TS = verified_ts if verified_ts is not None else (time.monotonic() if db_ok is not None else 0.0)
+
+
 @app.get("/api/health")
 def get_system_health():
-    """Standardized healthcheck endpoint for Cloud Run, Docker, and uptime monitors."""
+    """Standardized read-only healthcheck endpoint with short-TTL DB liveness throttling."""
+    from .config import is_financial_transactions_active
+    from .database import get_readonly_db_connection
+
+    global _HEALTH_LAST_PROBE_TS, _HEALTH_LAST_DB_OK
+    now_mono = time.monotonic()
+    with _HEALTH_CACHE_LOCK:
+        if _HEALTH_LAST_DB_OK is not None and (now_mono - _HEALTH_LAST_PROBE_TS) < _HEALTH_CACHE_TTL_SECONDS:
+            db_ok = _HEALTH_LAST_DB_OK
+            fin_active = bool(is_financial_transactions_active())
+            return {
+                "status": "HEALTHY" if db_ok else "DEGRADED",
+                "service": "NexusArena Esports Platform",
+                "version": "2.0.0-production",
+                "database_connected": db_ok,
+                "financial_transactions_active": fin_active,
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+
     db_ok = False
+    conn = None
     try:
-        conn = get_db_connection()
-        conn.execute("SELECT 1")
-        conn.close()
+        conn = get_readonly_db_connection()
+        conn.execute("SELECT 1").fetchone()
         db_ok = True
     except Exception:
         db_ok = False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
+    with _HEALTH_CACHE_LOCK:
+        _HEALTH_LAST_DB_OK = db_ok
+        _HEALTH_LAST_PROBE_TS = time.monotonic()
+
+    fin_active = bool(is_financial_transactions_active())
     return {
         "status": "HEALTHY" if db_ok else "DEGRADED",
         "service": "NexusArena Esports Platform",
         "version": "2.0.0-production",
         "database_connected": db_ok,
+        "financial_transactions_active": fin_active,
         "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
@@ -8217,6 +8263,10 @@ async def _match_timeout_reconciliation_worker():
 
 def start_timeout_worker():
     global _timeout_worker_task, _timeout_worker_running
+    from .config import is_timeout_worker_enabled
+    if not is_timeout_worker_enabled():
+        logger.info("[TimeoutWorker] Disabled by fail-closed policy; spawning zero background worker tasks.")
+        return
     if _timeout_worker_task is not None and not _timeout_worker_task.done():
         logger.debug("[TimeoutWorker] Worker already active; skipping duplicate startup.")
         return
@@ -8237,24 +8287,27 @@ def stop_timeout_worker():
         _timeout_worker_task.cancel()
         _timeout_worker_task = None
 
-# Startup Event: Ensure production secrets are valid, DB tables exist, and start background workers
+# Startup Event: Ensure production secrets are valid, DB connectivity is verified read-only, and gate background workers
 @app.on_event("startup")
 async def on_startup():
     from .config import validate_production_secrets, _logger
+    from .database import get_readonly_db_connection
     is_valid, msg = validate_production_secrets()
     if not is_valid:
         raise RuntimeError(f"Application startup halted: {msg}")
     _logger.info(f"[Startup] {msg}")
 
-    # Database Readiness Verification (Lightweight check to prevent concurrent DDL on multi-worker start)
-    conn = get_db_connection()
+    # Lightweight Read-Only Database Liveness Probe (Schema verification runs once at Render preflight)
+    conn = get_readonly_db_connection()
     try:
-        conn.execute("SELECT 1 FROM users LIMIT 1;")
+        conn.execute("SELECT 1 FROM users LIMIT 1;").fetchone()
     except Exception as db_err:
+        _reset_health_cache(db_ok=False)
         raise RuntimeError(f"Database readiness check failed on startup: {db_err}. Ensure schema initialization pre-flight was run.") from db_err
     finally:
         conn.close()
 
+    _reset_health_cache(db_ok=True)
     start_timeout_worker()
 
 @app.on_event("shutdown")

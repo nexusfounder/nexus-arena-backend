@@ -102,7 +102,7 @@ def _validate_path_confinement_and_reparse(target_path: Optional[Any] = None) ->
 
     # 3. Absolute Financial Hard-Stop Invariant
     fin_active = getattr(config, "FINANCIAL_TRANSACTIONS_ACTIVE", None)
-    if fin_active is not False:
+    if fin_active is not False or config.is_financial_transactions_active():
         raise SeederConfigurationError(
             f"FINANCIAL_TRANSACTIONS_ACTIVE must be strictly False (found {repr(fin_active)}): "
             "seed_database() must never run in an environment with active or unverified financial processing."
@@ -934,7 +934,7 @@ def seed_database(
         raise SeederRoutingError("seed_database() cannot target Turso cloud database instances.")
 
     fin_active = getattr(config, "FINANCIAL_TRANSACTIONS_ACTIVE", None)
-    if fin_active is not False:
+    if fin_active is not False or config.is_financial_transactions_active():
         raise SeederConfigurationError(
             f"FINANCIAL_TRANSACTIONS_ACTIVE must be strictly False (found {repr(fin_active)}): "
             "seed_database() must never run in an environment with active or unverified financial processing."

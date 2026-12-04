@@ -554,3 +554,301 @@ class NexusConnection:
 def turso_connect(database: str, auth_token: Optional[str] = None, shared_client: bool = True) -> NexusConnection:
     """Creates a NexusConnection adapter instance."""
     return NexusConnection(database, auth_token=auth_token, shared_client=shared_client)
+
+
+_FORBIDDEN_RO_SQL_KEYWORDS = frozenset({
+    "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP",
+    "ATTACH", "DETACH", "VACUUM", "REINDEX", "ANALYZE", "BEGIN", "COMMIT",
+    "ROLLBACK", "SAVEPOINT", "RELEASE", "INTO", "WITH", "TRIGGER", "INDEX",
+    "VIEW", "EXPLAIN",
+})
+
+_APPROVED_RO_SCALAR_FUNCTIONS = frozenset({"COUNT", "TABLE_INFO"})
+
+
+def _tokenize_readonly_sql(sql: str) -> List[Tuple[str, str]]:
+    """
+    Lexically scans SQL, stripping comments fail-closed and enforcing single-statement boundaries.
+    Raises NexusDatabaseError on unterminated strings/comments or multi-statement payloads.
+    """
+    if not isinstance(sql, str) or not sql.strip():
+        raise NexusDatabaseError("Empty or invalid SQL rejected in read-only mode.", code="READ_ONLY_VIOLATION")
+
+    tokens: List[Tuple[str, str]] = []
+    n = len(sql)
+    i = 0
+    seen_semicolon = False
+
+    while i < n:
+        ch = sql[i]
+
+        if ch.isspace():
+            i += 1
+            continue
+
+        if seen_semicolon:
+            raise NexusDatabaseError("Multiple SQL statements are prohibited in read-only mode.", code="READ_ONLY_VIOLATION")
+
+        # Line comment -- ...
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            continue
+
+        # Block comment /* ... */
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            end_idx = sql.find("*/", i + 2)
+            if end_idx == -1:
+                raise NexusDatabaseError("Unterminated block comment rejected in read-only mode.", code="READ_ONLY_VIOLATION")
+            i = end_idx + 2
+            continue
+
+        # Single-quoted string literal '...'
+        if ch == "'":
+            i += 1
+            closed = False
+            while i < n:
+                if sql[i] == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                raise NexusDatabaseError("Unterminated string literal rejected in read-only mode.", code="READ_ONLY_VIOLATION")
+            tokens.append(("STRING", ""))
+            continue
+
+        # Double-quoted identifier "..."
+        if ch == '"':
+            i += 1
+            buf = []
+            closed = False
+            while i < n:
+                if sql[i] == '"':
+                    if i + 1 < n and sql[i + 1] == '"':
+                        buf.append('"')
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                buf.append(sql[i])
+                i += 1
+            if not closed:
+                raise NexusDatabaseError("Unterminated quoted identifier rejected in read-only mode.", code="READ_ONLY_VIOLATION")
+            tokens.append(("IDENT", "".join(buf)))
+            continue
+
+        # Backtick identifier `...`
+        if ch == "`":
+            end_idx = sql.find("`", i + 1)
+            if end_idx == -1:
+                raise NexusDatabaseError("Unterminated backtick identifier rejected in read-only mode.", code="READ_ONLY_VIOLATION")
+            tokens.append(("IDENT", sql[i + 1:end_idx]))
+            i = end_idx + 1
+            continue
+
+        # Bracket identifier [...]
+        if ch == "[":
+            end_idx = sql.find("]", i + 1)
+            if end_idx == -1:
+                raise NexusDatabaseError("Unterminated bracket identifier rejected in read-only mode.", code="READ_ONLY_VIOLATION")
+            tokens.append(("IDENT", sql[i + 1:end_idx]))
+            i = end_idx + 1
+            continue
+
+        if ch == ";":
+            seen_semicolon = True
+            i += 1
+            continue
+
+        if ch == "(":
+            tokens.append(("LPAREN", "("))
+            i += 1
+            continue
+
+        if ch == ")":
+            tokens.append(("RPAREN", ")"))
+            i += 1
+            continue
+
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                j += 1
+            tokens.append(("WORD", sql[i:j].upper()))
+            i = j
+            continue
+
+        if ch.isdigit():
+            j = i + 1
+            while j < n and (sql[j].isdigit() or sql[j] == "."):
+                j += 1
+            tokens.append(("NUMBER", sql[i:j]))
+            i = j
+            continue
+
+        tokens.append(("PUNCT", ch))
+        i += 1
+
+    return tokens
+
+
+def _validate_approved_readonly_sql(sql: str) -> None:
+    """
+    Client-side defense-in-depth SQL validator for read-only readiness and health probes.
+    Permits only single-statement SELECT and PRAGMA TABLE_INFO(<ident>) operations without
+    CTEs, writes, dangerous PRAGMAs, or unapproved SQL function calls.
+    """
+    tokens = _tokenize_readonly_sql(sql)
+    if not tokens:
+        raise NexusDatabaseError("Empty SQL statement after comment stripping.", code="READ_ONLY_VIOLATION")
+
+    first_type, first_val = tokens[0]
+    if first_type != "WORD" or first_val not in ("SELECT", "PRAGMA"):
+        raise NexusDatabaseError(
+            f"Read-only proxy permits only SELECT or approved PRAGMA TABLE_INFO (got {first_val!r}).",
+            code="READ_ONLY_VIOLATION",
+        )
+
+    for idx, (tok_type, tok_val) in enumerate(tokens):
+        if tok_type == "WORD":
+            if tok_val in _FORBIDDEN_RO_SQL_KEYWORDS:
+                raise NexusDatabaseError(
+                    f"Forbidden SQL keyword in read-only mode: {tok_val}",
+                    code="READ_ONLY_VIOLATION",
+                )
+            if idx + 1 < len(tokens) and tokens[idx + 1][0] == "LPAREN":
+                if tok_val not in _APPROVED_RO_SCALAR_FUNCTIONS:
+                    raise NexusDatabaseError(
+                        f"Unapproved SQL function call in read-only mode: {tok_val}(...)",
+                        code="READ_ONLY_VIOLATION",
+                    )
+
+    if first_val == "PRAGMA":
+        # Allow strictly PRAGMA TABLE_INFO(<single_identifier>)
+        is_valid_pragma = (
+            len(tokens) == 5
+            and tokens[1] == ("WORD", "TABLE_INFO")
+            and tokens[2] == ("LPAREN", "(")
+            and tokens[3][0] in ("WORD", "IDENT")
+            and tokens[4] == ("RPAREN", ")")
+        )
+        if not is_valid_pragma:
+            raise NexusDatabaseError(
+                "Only PRAGMA table_info(<table_name>) is permitted on read-only connection.",
+                code="READ_ONLY_VIOLATION",
+            )
+
+
+def make_readonly_cursor(raw_cursor: Any) -> Any:
+    """Wraps a cursor inside a closure-captured read-only proxy with zero raw attribute exposure."""
+    class _ReadOnlyCursorProxy:
+        __slots__ = ()
+
+        @property
+        def description(self):
+            return raw_cursor.description
+
+        @property
+        def rowcount(self) -> int:
+            return raw_cursor.rowcount
+
+        def execute(self, sql: str, parameters: Optional[Sequence[Any]] = None):
+            _validate_approved_readonly_sql(sql)
+            if parameters is not None:
+                raw_cursor.execute(sql, parameters)
+            else:
+                raw_cursor.execute(sql)
+            return self
+
+        def executemany(self, *args, **kwargs):
+            raise NexusDatabaseError("executemany is prohibited on read-only cursor.", code="READ_ONLY_VIOLATION")
+
+        def executescript(self, *args, **kwargs):
+            raise NexusDatabaseError("executescript is prohibited on read-only cursor.", code="READ_ONLY_VIOLATION")
+
+        def fetchone(self):
+            return raw_cursor.fetchone()
+
+        def fetchall(self):
+            return raw_cursor.fetchall()
+
+        def fetchmany(self, size: int = 1):
+            return raw_cursor.fetchmany(size)
+
+        def __iter__(self):
+            return iter(raw_cursor)
+
+        def close(self):
+            return raw_cursor.close()
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            raise AttributeError("Read-only cursor proxy is immutable.")
+
+        def __delattr__(self, name: str) -> None:
+            raise AttributeError("Read-only cursor proxy is immutable.")
+
+        def __dir__(self):
+            return ["close", "description", "execute", "fetchall", "fetchmany", "fetchone", "rowcount"]
+
+    return _ReadOnlyCursorProxy()
+
+
+def make_readonly_connection(raw_conn: Any) -> Any:
+    """Wraps a connection inside a closure-captured read-only proxy with zero raw attribute exposure."""
+    class _ReadOnlyConnectionProxy:
+        __slots__ = ()
+
+        @property
+        def in_transaction(self) -> bool:
+            return False
+
+        @property
+        def row_factory(self):
+            return getattr(raw_conn, "row_factory", None)
+
+        def cursor(self):
+            return make_readonly_cursor(raw_conn.cursor())
+
+        def execute(self, sql: str, parameters: Optional[Sequence[Any]] = None):
+            _validate_approved_readonly_sql(sql)
+            cur = make_readonly_cursor(raw_conn.cursor())
+            return cur.execute(sql, parameters)
+
+        def executemany(self, *args, **kwargs):
+            raise NexusDatabaseError("executemany is prohibited on read-only connection.", code="READ_ONLY_VIOLATION")
+
+        def executescript(self, *args, **kwargs):
+            raise NexusDatabaseError("executescript is prohibited on read-only connection.", code="READ_ONLY_VIOLATION")
+
+        def commit(self) -> None:
+            raise NexusDatabaseError("commit is prohibited on read-only connection.", code="READ_ONLY_VIOLATION")
+
+        def rollback(self) -> None:
+            return raw_conn.rollback()
+
+        def close(self) -> None:
+            return raw_conn.close()
+
+        def __enter__(self):
+            # Never initiate BEGIN IMMEDIATE on entry; remain read-only.
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return False
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            raise AttributeError("Read-only connection proxy is immutable.")
+
+        def __delattr__(self, name: str) -> None:
+            raise AttributeError("Read-only connection proxy is immutable.")
+
+        def __dir__(self):
+            return ["close", "cursor", "execute", "in_transaction", "rollback", "row_factory"]
+
+    return _ReadOnlyConnectionProxy()

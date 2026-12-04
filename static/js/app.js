@@ -67,9 +67,24 @@ const IS_PREVIEW_OR_UNKNOWN = (CURRENT_ENV === 'FIREBASE_PREVIEW' || CURRENT_ENV
 
 const NEUTRAL_QR_DATA_URI = "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120' width='120' height='120'%3E%3Crect width='120' height='120' rx='10' fill='%230f172a'/%3E%3Cpath d='M60 40c-6.6 0-12 5.4-12 12v8h-2c-3.3 0-6 2.7-6 6v22c0 3.3 2.7 6 6 6h28c3.3 0 6-2.7 6-6V66c0-3.3-2.7-6-6-6h-2v-8c0-6.6-5.4-12-12-12zm-7 12c0-3.9 3.1-7 7-7s7 3.1 7 7v8H53v-8z' fill='%2338bdf8'/%3E%3Ctext x='60' y='105' font-family='monospace' font-size='8' font-weight='bold' fill='%2394a3b8' text-anchor='middle'%3EPAYMENTS LOCKED%3C/text%3E%3C/svg%3E";
 
-// Expose pure classifier for isolated unit verification
+// Immutable permanent frontend financial lock (never unlocked via /api/health or state mutations)
+const FRONTEND_FINANCIAL_TRANSACTIONS_ACTIVE = false;
+const FRONTEND_FINANCIAL_LOCK_DETAIL = "Monetary transactions are currently disabled pending regulatory and legal compliance.";
+const _FRONTEND_FINANCIAL_LOCK_POLICY = Object.freeze({
+    active: false,
+    detail: FRONTEND_FINANCIAL_LOCK_DETAIL
+});
+
+function isFrontendFinancialLocked() {
+    return _FRONTEND_FINANCIAL_LOCK_POLICY.active !== true || FRONTEND_FINANCIAL_TRANSACTIONS_ACTIVE !== false;
+}
+
+// Expose pure classifier and immutable financial lock for isolated verification
 if (typeof window !== 'undefined') {
     window.classifyHost = classifyHost;
+    window.FRONTEND_FINANCIAL_TRANSACTIONS_ACTIVE = FRONTEND_FINANCIAL_TRANSACTIONS_ACTIVE;
+    window.FRONTEND_FINANCIAL_LOCK_DETAIL = FRONTEND_FINANCIAL_LOCK_DETAIL;
+    window.isFrontendFinancialLocked = isFrontendFinancialLocked;
 }
 
 // 1. WebSocket Isolation Guard
@@ -112,6 +127,7 @@ const SYNTHETIC_FIXTURES = {
     '/api/health': {
         status: 'healthy',
         environment: 'preview',
+        financial_transactions_active: false,
         timestamp: '2026-11-21T00:00:00Z',
         version: '7.4.4-preview'
     },
@@ -476,9 +492,47 @@ let state = {
     activeTournament: null,
     activeVideo: null,
     socket: null,
-    audioEnabled: true
+    audioEnabled: true,
+    financialLockStatus: 'LOCKED',
+    financialLockMismatch: false
 };
 window.state = state;
+
+async function checkFinancialHealthStatus() {
+    let controller = null;
+    let timerId = null;
+    try {
+        if (typeof AbortController !== 'undefined') {
+            controller = new AbortController();
+            timerId = setTimeout(() => controller.abort(), 5000);
+        }
+        const res = await fetch('/api/health', controller ? { signal: controller.signal } : undefined);
+        if (timerId) clearTimeout(timerId);
+        if (!res || !res.ok) {
+            state.financialLockStatus = 'LOCKED_HEALTH_UNAVAILABLE';
+            return false;
+        }
+        const payload = await res.json();
+        if (!payload || typeof payload !== 'object' || typeof payload.financial_transactions_active !== 'boolean') {
+            state.financialLockStatus = 'LOCKED_HEALTH_MALFORMED';
+            return false;
+        }
+        if (payload.financial_transactions_active === true) {
+            state.financialLockMismatch = true;
+            state.financialLockStatus = 'SECURITY_MISMATCH_LOCKED';
+            console.error('[Security Lock] /api/health unexpectedly reported financial_transactions_active=true; keeping frontend permanently locked.');
+            return false;
+        }
+        state.financialLockMismatch = false;
+        state.financialLockStatus = 'LOCKED';
+        return false;
+    } catch (err) {
+        if (timerId) clearTimeout(timerId);
+        state.financialLockStatus = 'LOCKED_HEALTH_ERROR';
+        return false;
+    }
+}
+window.checkFinancialHealthStatus = checkFinancialHealthStatus;
 
 let currentActiveTab = 'tournaments';
 let tabNavHistory = [];
@@ -501,6 +555,7 @@ function startApp() {
     safeCall("initCanvasParticles", initCanvasParticles);
     safeCall("initHeroCountdown", initHeroCountdown);
     safeCall("initFirebaseServices", initFirebaseServices);
+    safeCall("checkFinancialHealthStatus", checkFinancialHealthStatus);
     safeCall("loadLiveTicker", loadLiveTicker);
     safeCall("initWebSocket", initWebSocket);
     safeCall("initCurrentUser", initCurrentUser);
@@ -2898,30 +2953,91 @@ function openRegisterModal(tId) {
         const coinCostEl = document.getElementById('reg-coins-cost');
         if (coinCostEl) coinCostEl.innerText = `${t.coin_entry_fee || 500} Nexus Coins`;
 
-        // Update Dynamic QR code for tournament fee with proper URL-encoding
+        // Locked QR visual: strictly local neutral SVG; never fetch external QR APIs or unverified custom_qr_url
         const qrImg = document.getElementById('reg-upi-qr-img');
-        const numFee = Math.max(1, Math.round(fee || 500));
         const payConfig = getPaymentConfig();
-        const payee = payConfig.upi_id || "nexusarena@icici";
-        const payeeName = payConfig.payee_name || "NexusGamingArena";
         syncPaymentConfigEverywhere(payConfig);
         if (qrImg) {
-            if (IS_PREVIEW_OR_UNKNOWN) {
-                qrImg.src = NEUTRAL_QR_DATA_URI;
-            } else {
-                const upiPayload = `upi://pay?pa=${payee}&pn=${encodeURIComponent(payeeName)}&am=${numFee}&cu=INR&tn=${encodeURIComponent((t.title || 'Arena') + ' Entry Pass')}`;
-                qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=140x140&data=${encodeURIComponent(upiPayload)}`;
-            }
+            qrImg.src = NEUTRAL_QR_DATA_URI;
         }
         const cryptoUsdEl = document.getElementById('reg-crypto-usd-amt');
         if (cryptoUsdEl) {
-            cryptoUsdEl.innerText = `~ $${(numFee / 86.5).toFixed(2)} USDT`;
+            const numFee = Math.max(0, Math.round(fee || 0));
+            cryptoUsdEl.innerText = numFee > 0 ? `~ $${(numFee / 86.5).toFixed(2)} USDT` : '$0.00 USDT';
         }
 
-        // Start live countdown timer & default to UPI gateway with PhonePe
-        startRegUpiCountdown();
-        selectRegisterGateway('UPI');
-        selectRegUpiApp(state.selectedRegUpiApp || 'phonepe');
+        const isFreeTournament = !(fee > 0);
+        const hiddenInp = document.getElementById('reg-payment-method-input');
+        const submitBtn = document.getElementById('reg-submit-btn');
+        const detailContainer = document.getElementById('reg-gw-detail-container');
+
+        if (regUpiCountdownInterval) {
+            clearInterval(regUpiCountdownInterval);
+            regUpiCountdownInterval = null;
+        }
+
+        if (isFrontendFinancialLocked()) {
+            const allGateways = ['UPI', 'CARD', 'NETBANKING', 'CASH', 'COINS', 'CRYPTO'];
+            allGateways.forEach(g => {
+                const btn = document.getElementById(`reg-gw-btn-${g}`);
+                const panel = document.getElementById(`reg-panel-${g}`);
+                if (btn) {
+                    btn.disabled = true;
+                    btn.setAttribute('aria-disabled', 'true');
+                    btn.className = 'reg-gw-btn p-2.5 rounded-xl border border-cyber-border bg-cyber-dark/60 text-left opacity-50 cursor-not-allowed pointer-events-none';
+                }
+                if (panel) {
+                    panel.classList.add('hidden');
+                }
+            });
+
+            if (detailContainer) {
+                let lockBanner = document.getElementById('reg-financial-lock-banner');
+                if (!lockBanner) {
+                    lockBanner = document.createElement('div');
+                    lockBanner.id = 'reg-financial-lock-banner';
+                    detailContainer.prepend(lockBanner);
+                }
+                if (isFreeTournament) {
+                    lockBanner.className = 'p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 space-y-1';
+                    lockBanner.innerHTML = `
+                        <p class="font-bold text-emerald-300 flex items-center gap-1.5">
+                            <i class="fa-solid fa-circle-check"></i> Free Non-Monetary Tournament Entry
+                        </p>
+                        <p class="text-[11px] text-gray-300">No payment or wallet charge applies. Paid gateways &amp; Coins remain locked: ${FRONTEND_FINANCIAL_LOCK_DETAIL}</p>
+                    `;
+                } else {
+                    lockBanner.className = 'p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200 space-y-1.5';
+                    lockBanner.innerHTML = `
+                        <p class="font-bold text-amber-300 flex items-center gap-1.5">
+                            <i class="fa-solid fa-lock"></i> Monetary Transactions Locked
+                        </p>
+                        <p class="text-[11px] text-gray-200">${FRONTEND_FINANCIAL_LOCK_DETAIL}</p>
+                        <p class="text-[10px] text-gray-400">UPI, Cards, NetBanking, Vault Cash, Coins Pass, and Crypto entry are disabled while financial lock is active. Only free tournaments (₹0 entry) may be joined.</p>
+                    `;
+                }
+            }
+
+            if (isFreeTournament) {
+                state.selectedRegGateway = 'FREE';
+                if (hiddenInp) hiddenInp.value = 'FREE';
+                if (submitBtn) {
+                    submitBtn.disabled = false;
+                    submitBtn.removeAttribute('aria-disabled');
+                    submitBtn.className = 'flex-1 py-3.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-600 text-black font-black hover:brightness-110 transition-all glow-cyan btn-sweep';
+                    submitBtn.innerHTML = '🎮 Register Free Entry Pass';
+                }
+            } else {
+                state.selectedRegGateway = null;
+                if (hiddenInp) hiddenInp.value = '';
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    submitBtn.setAttribute('aria-disabled', 'true');
+                    submitBtn.className = 'flex-1 py-3.5 rounded-xl bg-cyber-dark border border-amber-500/40 text-amber-300 font-black opacity-60 cursor-not-allowed';
+                    submitBtn.innerHTML = '🔒 Monetary Registration Locked';
+                }
+            }
+        }
     } catch (err) {
         console.warn("Non-fatal error updating modal registration details:", err);
     }
@@ -2930,6 +3046,9 @@ function openRegisterModal(tId) {
 
 let regUpiCountdownInterval = null;
 function startRegUpiCountdown() {
+    if (isFrontendFinancialLocked()) {
+        return;
+    }
     if (regUpiCountdownInterval) {
         clearInterval(regUpiCountdownInterval);
         regUpiCountdownInterval = null;
@@ -2953,231 +3072,48 @@ function startRegUpiCountdown() {
 }
 
 function launchUpiApp(appName = 'phonepe', amount = 500, note = 'Arena Entry Pass', ref = null) {
-    const isAndroid = /Android/i.test(navigator.userAgent);
-    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const isMobile = isAndroid || isIOS;
-
-    const payConfig = getPaymentConfig();
-    const payee = payConfig.upi_id || "nexusarena@icici";
-    const payeeName = payConfig.payee_name || "NexusGamingArena";
-    const encNote = encodeURIComponent(note || "Arena Entry Pass");
-    const encName = encodeURIComponent(payeeName);
-    const numAmt = Number(amount || 500).toFixed(2);
-    const refId = ref || ("NXTR" + Date.now().toString().slice(-8));
-
-    const baseParams = `pa=${payee}&pn=${encName}&am=${numAmt}&cu=INR&tn=${encNote}&tr=${refId}`;
-    const standardUpiUri = `upi://pay?${baseParams}`;
-
-    let targetUri = standardUpiUri;
-
-    if (isAndroid) {
-        if (appName === 'phonepe') {
-            targetUri = `intent://pay?${baseParams}#Intent;scheme=upi;package=com.phonepe.app;end`;
-        } else if (appName === 'gpay') {
-            targetUri = `intent://pay?${baseParams}#Intent;scheme=upi;package=com.google.android.apps.nbu.paisa.user;end`;
-        } else if (appName === 'paytm') {
-            targetUri = `intent://pay?${baseParams}#Intent;scheme=upi;package=net.one97.paytm;end`;
-        } else if (appName === 'cred') {
-            targetUri = `intent://pay?${baseParams}#Intent;scheme=upi;package=com.dreamplug.androidapp;end`;
-        } else {
-            targetUri = standardUpiUri;
-        }
-    } else if (isIOS) {
-        if (appName === 'phonepe') {
-            targetUri = `phonepe://pay?${baseParams}`;
-        } else if (appName === 'gpay') {
-            targetUri = `gpay://upi/pay?${baseParams}`;
-        } else if (appName === 'paytm') {
-            targetUri = `paytmmp://pay?${baseParams}`;
-        } else if (appName === 'cred') {
-            targetUri = `cred://upi/pay?${baseParams}`;
-        } else {
-            targetUri = standardUpiUri;
-        }
-    } else {
-        targetUri = standardUpiUri;
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return null;
     }
-
-    // Direct synchronous navigation trigger for Android & iOS intent handlers
-    try {
-        const triggerLink = document.createElement('a');
-        triggerLink.href = targetUri;
-        triggerLink.style.display = 'none';
-        document.body.appendChild(triggerLink);
-        triggerLink.click();
-        setTimeout(() => {
-            if (document.body.contains(triggerLink)) {
-                document.body.removeChild(triggerLink);
-            }
-        }, 1000);
-    } catch (err) {
-        window.location.href = targetUri;
-    }
-
-    // Fallback: If app-specific intent did not switch apps within 1.5s on mobile, prompt standard upi://
-    if (targetUri !== standardUpiUri && isMobile) {
-        setTimeout(() => {
-            if (document.visibilityState === 'visible') {
-                try { window.location.href = standardUpiUri; } catch(e) {}
-            }
-        }, 1500);
-    }
-
-    return { standardUpiUri, targetUri, refId };
+    return null;
 }
 window.launchUpiApp = launchUpiApp;
 
 function selectRegUpiApp(app, andLaunch = false) {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return;
+    }
     state.selectedRegUpiApp = app;
-    const hiddenInp = document.getElementById('reg-selected-upi-app');
-    if (hiddenInp) hiddenInp.value = app;
-
-    const appsConfig = {
-        'phonepe': {
-            name: 'PhonePe',
-            activeClass: 'reg-upi-app-btn p-1.5 sm:p-2 rounded-xl bg-purple-500/20 border-2 border-purple-400 text-purple-300 font-bold text-xs flex flex-col items-center justify-center gap-1 cursor-pointer transition-all glow-violet hover:brightness-110 shadow-lg',
-            statusHtml: '<span class="text-purple-400 font-bold flex items-center gap-1"><i class="fa-solid fa-bolt text-[10px]"></i> PhonePe Selected</span>'
-        },
-        'gpay': {
-            name: 'Google Pay',
-            activeClass: 'reg-upi-app-btn p-1.5 sm:p-2 rounded-xl bg-blue-500/20 border-2 border-blue-400 text-blue-300 font-bold text-xs flex flex-col items-center justify-center gap-1 cursor-pointer transition-all glow-cyan hover:brightness-110 shadow-lg',
-            statusHtml: '<span class="text-blue-400 font-bold flex items-center gap-1"><i class="fa-brands fa-google text-[10px]"></i> Google Pay Selected</span>'
-        },
-        'paytm': {
-            name: 'Paytm',
-            activeClass: 'reg-upi-app-btn p-1.5 sm:p-2 rounded-xl bg-cyan-500/20 border-2 border-cyan-400 text-cyan-300 font-bold text-xs flex flex-col items-center justify-center gap-1 cursor-pointer transition-all glow-cyan hover:brightness-110 shadow-lg',
-            statusHtml: '<span class="text-cyan-400 font-bold flex items-center gap-1"><i class="fa-solid fa-wallet text-[10px]"></i> Paytm Selected</span>'
-        },
-        'cred': {
-            name: 'CRED',
-            activeClass: 'reg-upi-app-btn p-1.5 sm:p-2 rounded-xl bg-amber-500/20 border-2 border-amber-400 text-amber-300 font-bold text-xs flex flex-col items-center justify-center gap-1 cursor-pointer transition-all glow-gold hover:brightness-110 shadow-lg',
-            statusHtml: '<span class="text-amber-400 font-bold flex items-center gap-1"><i class="fa-solid fa-gem text-[10px]"></i> CRED Selected</span>'
-        }
-    };
-
-    const inactiveClass = 'reg-upi-app-btn p-1.5 sm:p-2 rounded-xl bg-cyber-card border border-cyber-border text-gray-300 font-bold text-xs flex flex-col items-center justify-center gap-1 cursor-pointer transition-all hover:border-cyan-400 hover:text-white';
-
-    ['phonepe', 'gpay', 'paytm', 'cred'].forEach(a => {
-        const btn = document.getElementById(`reg-app-btn-${a}`);
-        if (btn) {
-            btn.className = (a === app) ? (appsConfig[a]?.activeClass || inactiveClass) : inactiveClass;
-        }
-    });
-
-    const statusEl = document.getElementById('reg-upi-app-status');
-    if (statusEl && appsConfig[app]) {
-        statusEl.innerHTML = appsConfig[app].statusHtml;
-    }
-
-    // Update Submit button text if UPI gateway is active
-    const submitBtn = document.getElementById('reg-submit-btn');
-    if (submitBtn && (!state.selectedRegGateway || state.selectedRegGateway === 'UPI')) {
-        const fee = state.activeTournament ? Math.round(state.activeTournament.entry_fee || 500) : 500;
-        const appName = appsConfig[app]?.name || 'UPI';
-        submitBtn.innerHTML = `⚡ Pay ₹${fee.toLocaleString('en-IN')} via ${appName} &bull; Open App`;
-    }
-
-    if (andLaunch) {
-        triggerRegUPIPayment(app);
-    }
 }
 window.selectRegUpiApp = selectRegUpiApp;
 
 function triggerRegUPIPayment(app) {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const chosenApp = app || state.selectedRegUpiApp || 'phonepe';
-    const t = state.activeTournament;
-    const fee = t ? Math.round(t.entry_fee || 500) : 500;
-    const title = t ? t.title : 'Arena Entry';
-    const note = `${title} Entry Pass`;
-    const ref = "NXTR" + Date.now().toString().slice(-8);
-
-    launchUpiApp(chosenApp, fee, note, ref);
-    const friendlyName = { 'phonepe': 'PhonePe', 'gpay': 'Google Pay', 'paytm': 'Paytm', 'cred': 'CRED' }[chosenApp] || 'UPI App';
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    if (isMobile) {
-        showToast(`🚀 Opening ${friendlyName} for ₹${fee.toLocaleString('en-IN')}... Complete payment to confirm slot.`, 'info');
-    } else {
-        showToast(`📱 UPI App triggered! On desktop, scan the dynamic QR code on screen with ${friendlyName}.`, 'info');
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return null;
     }
+    return null;
 }
 window.triggerRegUPIPayment = triggerRegUPIPayment;
 
 function selectRegisterGateway(gw) {
-    playCyberSound('click');
-    state.selectedRegGateway = gw;
-    const hiddenInp = document.getElementById('reg-payment-method-input');
-    if (hiddenInp) hiddenInp.value = gw;
-
-    const allGateways = ['UPI', 'CARD', 'NETBANKING', 'CASH', 'COINS', 'CRYPTO'];
-    allGateways.forEach(g => {
-        const btn = document.getElementById(`reg-gw-btn-${g}`);
-        const panel = document.getElementById(`reg-panel-${g}`);
-        if (btn) {
-            if (g === gw) {
-                btn.className = 'reg-gw-btn p-2.5 rounded-xl border border-cyan-400 bg-cyan-500/15 text-left transition-all cursor-pointer glow-cyan';
-                const iconDiv = btn.querySelector('div');
-                if (iconDiv) iconDiv.className = 'flex items-center gap-1.5 text-cyan-300 font-bold text-xs';
-            } else {
-                btn.className = 'reg-gw-btn p-2.5 rounded-xl border border-cyber-border bg-cyber-dark text-left transition-all cursor-pointer hover:border-cyan-500/50';
-                const iconDiv = btn.querySelector('div');
-                if (iconDiv) iconDiv.className = 'flex items-center gap-1.5 text-gray-300 font-bold text-xs';
-            }
-        }
-        if (panel) {
-            if (g === gw) {
-                panel.classList.remove('hidden');
-            } else {
-                panel.classList.add('hidden');
-            }
-        }
-    });
-
-    // Update dynamic submit button text
-    const submitBtn = document.getElementById('reg-submit-btn');
-    if (submitBtn) {
-        const t = state.activeTournament;
-        const fee = t ? Math.round(t.entry_fee || 500) : 500;
-        const coins = t ? (t.coin_entry_fee || 500) : 500;
-        const usd = (fee / 86.5).toFixed(2);
-
-        if (gw === 'UPI') {
-            const chosenApp = state.selectedRegUpiApp || 'phonepe';
-            const appNames = { 'phonepe': 'PhonePe', 'gpay': 'Google Pay', 'paytm': 'Paytm', 'cred': 'CRED' };
-            const friendlyName = appNames[chosenApp] || 'Instant UPI';
-            submitBtn.innerHTML = `⚡ Pay ₹${fee.toLocaleString('en-IN')} via ${friendlyName} &bull; Open App`;
-            selectRegUpiApp(chosenApp);
-        } else if (gw === 'CARD') {
-            submitBtn.innerHTML = `💳 Pay ₹${fee.toLocaleString('en-IN')} via RuPay/Card &bull; Join`;
-        } else if (gw === 'NETBANKING') {
-            submitBtn.innerHTML = `🏛️ Pay ₹${fee.toLocaleString('en-IN')} via NetBanking &bull; Join`;
-        } else if (gw === 'CASH') {
-            submitBtn.innerHTML = `👛 Pay ₹${fee.toLocaleString('en-IN')} from Vault Cash &bull; Join`;
-        } else if (gw === 'COINS') {
-            submitBtn.innerHTML = `🪙 Redeem ${coins} Coins &bull; Claim Free Pass`;
-        } else if (gw === 'CRYPTO') {
-            submitBtn.innerHTML = `🌐 Pay ~$${usd} USDT &bull; Join Arena`;
-        }
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return;
     }
 }
 
 function selectRegBank(bankCode) {
-    playCyberSound('click');
-    state.selectedRegBank = bankCode;
-    const select = document.getElementById('reg-bank-select');
-    if (select) select.value = bankCode;
-
-    ['HDFC', 'SBI', 'ICICI', 'AXIS', 'KOTAK', 'PNB'].forEach(b => {
-        const btn = document.getElementById(`reg-bank-${b}`);
-        if (btn) {
-            if (b === bankCode) {
-                btn.className = 'reg-bank-btn p-2 rounded-xl bg-cyber-card border border-cyan-400 text-cyan-300 font-bold text-xs text-center';
-            } else {
-                btn.className = 'reg-bank-btn p-2 rounded-xl bg-cyber-card border border-cyber-border text-gray-300 font-bold text-xs text-center hover:border-cyan-400';
-            }
-        }
-    });
+    if (isFrontendFinancialLocked()) {
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return;
+    }
 }
 
 function copyUPIId(id) {
@@ -3193,130 +3129,73 @@ async function submitTournamentRegistration(e) {
     if (e && e.preventDefault) e.preventDefault();
     if (typeof playCyberSound === 'function') playCyberSound('click');
     if (!state.activeTournament) return;
-    const teamName = (document.getElementById('reg-team-name')?.value || (state.user ? state.user.username : "TeamNexus")).trim();
-    const idempotencyKey = "reg_" + crypto.randomUUID();
-    const paymentType = state.selectedRegGateway || document.querySelector('input[name="reg-payment-method"]:checked')?.value || "UPI";
-    const fee = state.activeTournament ? Math.round(state.activeTournament.entry_fee || 500) : 500;
-    const tournamentTitle = state.activeTournament ? state.activeTournament.title : 'Nexus Arena';
 
-    // 1. IF UPI: synchronously launch the payment app BEFORE network fetch so browsers allow the intent
-    if (paymentType === 'UPI') {
-        const chosenApp = state.selectedRegUpiApp || document.getElementById('reg-selected-upi-app')?.value || 'phonepe';
-        const note = `${tournamentTitle} Entry Pass`;
-        launchUpiApp(chosenApp, fee, note, idempotencyKey);
+    const fee = Number(state.activeTournament.entry_fee || 0);
+    const paymentType = state.selectedRegGateway || document.getElementById('reg-payment-method-input')?.value || (fee > 0 ? 'LOCKED' : 'FREE');
 
-        const friendlyName = {
-            'phonepe': 'PhonePe',
-            'gpay': 'Google Pay',
-            'paytm': 'Paytm',
-            'cred': 'CRED'
-        }[chosenApp] || 'UPI App';
-
-        const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-        if (isMobile) {
-            showToast(`🚀 Launching ${friendlyName} for ₹${fee.toLocaleString('en-IN')}... Complete payment to confirm slot.`, 'info');
-        } else {
-            showToast(`📱 UPI App intent triggered! On desktop, scan the dynamic QR code on screen with ${friendlyName}.`, 'info');
-        }
+    // Permanently block monetary and COINS registration paths while financial lock is active
+    if (isFrontendFinancialLocked() && (fee > 0 || paymentType !== 'FREE')) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'error');
+        return;
     }
+
+    const teamName = (document.getElementById('reg-team-name')?.value || (state.user ? state.user.username : "TeamNexus")).trim();
+    const captainContact = (document.getElementById('reg-contact')?.value || "").trim();
+    const idempotencyKey = "reg_" + (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}_${Math.random().toString(16).slice(2)}`);
+    const tournamentTitle = state.activeTournament ? state.activeTournament.title : 'Nexus Arena';
 
     const headers = { "Content-Type": "application/json" };
     if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
 
-    const gatewayLabels = {
-        'UPI': 'Instant UPI / QR',
-        'CARD': 'RuPay / Card (CoFT)',
-        'NETBANKING': 'NetBanking',
-        'CASH': 'Vault Cash Escrow',
-        'COINS': 'Nexus Coins Pass',
-        'CRYPTO': 'Web3 USDT'
-    };
-    const label = gatewayLabels[paymentType] || paymentType;
-
-    // Helper to finalize client-side slot reservation
-    function finalizeClientSlotReservation() {
-        if (state.user) {
-            const u = state.user.username;
-            if (paymentType === 'COINS') {
-                state.nexusCoins = Math.max(0, (state.nexusCoins ?? 0) - (state.activeTournament.coin_entry_fee || 500));
-            } else if (paymentType === 'CASH') {
-                state.walletBalance = Math.max(0, state.walletBalance - fee);
-            }
-            updateHeaderProfile();
-            const newTx = {
-                id: `tx_${Date.now()}`,
-                idempotency_key: idempotencyKey,
-                description: `${state.activeTournament.title} Entry Pass via ${label}`,
-                category: "ENTRY_FEE",
-                type: "DEBIT",
-                amount: fee,
-                created_at: new Date().toISOString()
-            };
-            let current = [];
-            try {
-                const saved = localStorage.getItem(`nexus_tx_${u.toLowerCase()}`);
-                if (saved) current = JSON.parse(saved);
-            } catch (e) {}
-            current.unshift(newTx);
-            try { localStorage.setItem(`nexus_tx_${u.toLowerCase()}`, JSON.stringify(current)); } catch (e) {}
-            state.transactions = current;
-            renderTransactions();
-        }
-
-        // Mark tournament as registered in client session
-        if (!state.userJoinedTournaments) state.userJoinedTournaments = [];
-        if (!state.userJoinedTournaments.includes(state.activeTournament.id)) {
-            state.userJoinedTournaments.push(state.activeTournament.id);
-        }
-    }
-
+    let controller = null;
+    let timeoutId = null;
     try {
-        const res = await fetch(`/api/tournaments/${state.activeTournament.id}/join`, {
+        if (typeof AbortController !== 'undefined') {
+            controller = new AbortController();
+            timeoutId = setTimeout(() => controller.abort(), 10000);
+        }
+        const fetchOpts = {
             method: "POST",
             headers,
             body: JSON.stringify({
                 tournament_id: state.activeTournament.id,
                 team_name: teamName,
+                captain_contact: captainContact || null,
                 idempotency_key: idempotencyKey,
-                payment_type: paymentType
+                payment_type: "FREE"
             })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok) {
-            finalizeClientSlotReservation();
-            if (paymentType !== 'UPI') {
-                closeModal('modal-register');
-                playCyberSound('success');
-                showToast(`Registered "${teamName}" via ${label}!`, 'success');
-            } else {
-                setTimeout(() => {
-                    closeModal('modal-register');
-                    playCyberSound('success');
-                    showToast(`Slot registered for "${teamName}" via ${label}!`, 'success');
-                }, 1800);
+        };
+        if (controller) fetchOpts.signal = controller.signal;
+
+        const res = await fetch(`/api/tournaments/${state.activeTournament.id}/join`, fetchOpts);
+        if (timeoutId) clearTimeout(timeoutId);
+
+        const data = await res.json().catch(() => null);
+        // Require BOTH HTTP ok AND authoritative backend registration confirmation
+        if (res && res.ok && data && typeof data === 'object' && data.status === 'SUCCESS') {
+            if (!state.userJoinedTournaments) state.userJoinedTournaments = [];
+            if (!state.userJoinedTournaments.includes(state.activeTournament.id)) {
+                state.userJoinedTournaments.push(state.activeTournament.id);
             }
+            closeModal('modal-register');
+            if (typeof playCyberSound === 'function') playCyberSound('success');
+            showToast(data.message || `Registered "${teamName}" for ${tournamentTitle}!`, 'success');
             initCurrentUser();
             loadTransactions();
             loadTournaments();
             loadQuests();
         } else {
-            showToast(data.detail || `Registration failed. Please check your balance or requirements.`, 'error');
+            const errMsg = (data && typeof data.detail === 'string' && data.detail)
+                ? data.detail
+                : FRONTEND_FINANCIAL_LOCK_DETAIL;
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(errMsg, 'error');
         }
     } catch (err) {
-        finalizeClientSlotReservation();
-        if (paymentType !== 'UPI') {
-            closeModal('modal-register');
-            showToast(`Slot registered for ${teamName} via ${label}!`, 'success');
-        } else {
-            setTimeout(() => {
-                closeModal('modal-register');
-                showToast(`Slot registered for ${teamName} via ${label}!`, 'success');
-            }, 1800);
-        }
-        initCurrentUser();
-        loadTransactions();
-        loadTournaments();
-        loadQuests();
+        if (timeoutId) clearTimeout(timeoutId);
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("Registration failed or timed out. No slot was reserved.", 'error');
     }
 }
 
@@ -9732,51 +9611,53 @@ async function loadAdminPaymentsTab() {
 
     const testAmt = 500;
     const testPayload = `upi://pay?pa=${upiId}&pn=${encodeURIComponent(payeeName)}&am=${testAmt}&cu=INR&tn=${encodeURIComponent('Test Arena Payment')}`;
-    const qrCodeUrl = (IS_PREVIEW_OR_UNKNOWN) 
-        ? NEUTRAL_QR_DATA_URI 
-        : (payConfig.custom_qr_url || `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(testPayload)}`);
+    const locked = isFrontendFinancialLocked();
+    // Ignore custom_qr_url and never request external QR APIs while financial lock is active
+    const qrCodeUrl = NEUTRAL_QR_DATA_URI;
+    const disabledAttr = locked ? 'disabled aria-disabled="true"' : '';
+    const disabledCls = locked ? 'opacity-50 cursor-not-allowed pointer-events-none' : 'cursor-pointer';
 
     container.innerHTML = `
         <div class="space-y-6 animate-in fade-in duration-300">
             <!-- Executive Status Header -->
-            <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-950/40 via-cyber-dark to-cyan-950/40 border border-emerald-500/50 shadow-2xl relative overflow-hidden">
-                <div class="absolute -right-12 -top-12 w-48 h-48 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
+            <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-950/40 via-cyber-dark to-slate-900/60 border border-amber-500/50 shadow-2xl relative overflow-hidden">
+                <div class="absolute -right-12 -top-12 w-48 h-48 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
                 
                 <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div class="space-y-1.5">
                         <div class="flex items-center gap-2 flex-wrap">
-                            <span class="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${isEstablished ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50 glow-cyan' : 'bg-amber-500/20 text-amber-300 border border-amber-500/50'} flex items-center gap-1.5">
-                                <span class="w-2 h-2 rounded-full ${isEstablished ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'}"></span>
-                                ${isEstablished ? 'PAYMENT RECEIVING: ESTABLISHED & LIVE' : 'PAYMENT RECEIVING: SETUP REQUIRED'}
+                            <span id="adm-pay-lock-badge" class="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/50 flex items-center gap-1.5">
+                                <i class="fa-solid fa-lock text-[10px]"></i>
+                                MONETARY TRANSACTIONS LOCKED
                             </span>
                             <span class="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-white/5 border border-white/10 text-gray-300">
-                                Rail: ${activeGw} (${gwEnv})
+                                Rail: ${activeGw} (LOCKED)
                             </span>
                         </div>
                         <h3 class="font-orbitron font-extrabold text-lg sm:text-xl text-white">
                             PAYMENT RECEIVING, BANK DETAILS &amp; ESCROW SETUP
                         </h3>
-                        <p class="text-xs text-gray-300">
-                            Configure your platform receiving UPI VPA, dynamic QR codes, settlement bank account details, and payment gateway keys.
+                        <p id="adm-pay-lock-notice" class="text-xs text-amber-200 font-medium">
+                            ${FRONTEND_FINANCIAL_LOCK_DETAIL}
                         </p>
                     </div>
 
                     <div class="flex items-center gap-2 flex-wrap self-start lg:self-center">
-                        <button onclick="runPaymentDiagnosticTest()" class="px-3.5 py-2 rounded-xl bg-cyber-card border border-cyan-400 text-cyan-300 font-bold text-xs hover:bg-cyan-500/20 transition-all flex items-center gap-1.5 cursor-pointer shadow">
-                            <i class="fa-solid fa-stethoscope text-cyan-400"></i> Run Diagnostic Test
+                        <button type="button" id="adm-btn-run-diag" onclick="runPaymentDiagnosticTest()" ${disabledAttr} class="px-3.5 py-2 rounded-xl bg-cyber-card border border-cyber-border text-gray-400 font-bold text-xs transition-all flex items-center gap-1.5 shadow ${disabledCls}">
+                            <i class="fa-solid fa-lock text-amber-400"></i> Diagnostics Locked
                         </button>
-                        <button onclick="resetPaymentConfigDefaults()" class="px-3 py-2 rounded-xl bg-cyber-card border border-cyber-border text-gray-400 hover:text-white font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer" title="Reset to Factory Defaults">
+                        <button type="button" id="adm-btn-reset-pay" onclick="resetPaymentConfigDefaults()" ${disabledAttr} class="px-3 py-2 rounded-xl bg-cyber-card border border-cyber-border text-gray-400 font-bold text-xs transition-all flex items-center gap-1.5 ${disabledCls}" title="Disabled while financial lock is active">
                             <i class="fa-solid fa-rotate-left"></i> Reset
                         </button>
                     </div>
                 </div>
 
-                <!-- Active Credentials Quick Strip -->
+                <!-- Read-Only Status Strip -->
                 <div class="mt-4 pt-3 border-t border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono">
                     <div class="bg-cyber-dark/80 p-2.5 rounded-xl border border-cyber-border/80 flex items-center justify-between">
                         <div>
                             <span class="text-[9px] text-gray-400 block font-sans font-bold uppercase">Receiving UPI VPA</span>
-                            <strong class="text-emerald-400 truncate">${upiId}</strong>
+                            <strong class="text-gray-300 truncate">${upiId}</strong>
                         </div>
                         <button type="button" onclick="copyUPIId('${upiId}')" class="text-gray-400 hover:text-white p-1" title="Copy VPA">
                             <i class="fa-regular fa-copy"></i>
@@ -9785,16 +9666,16 @@ async function loadAdminPaymentsTab() {
                     <div class="bg-cyber-dark/80 p-2.5 rounded-xl border border-cyber-border/80 flex items-center justify-between">
                         <div>
                             <span class="text-[9px] text-gray-400 block font-sans font-bold uppercase">Settlement Bank</span>
-                            <strong class="text-cyan-300 truncate">${bankName} (•••• ${bankAcc.slice(-4)})</strong>
+                            <strong class="text-gray-300 truncate">${bankName} (•••• ${bankAcc.slice(-4)})</strong>
                         </div>
-                        <span class="text-[9px] text-emerald-400 font-sans font-bold bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/30">NODAL</span>
+                        <span class="text-[9px] text-amber-300 font-sans font-bold bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/30">LOCKED</span>
                     </div>
                     <div class="bg-cyber-dark/80 p-2.5 rounded-xl border border-cyber-border/80 flex items-center justify-between">
                         <div>
                             <span class="text-[9px] text-gray-400 block font-sans font-bold uppercase">Primary PG Rail</span>
-                            <strong class="text-violet-300 truncate">${activeGw} &bull; ${gwEnv}</strong>
+                            <strong class="text-gray-300 truncate">${activeGw} &bull; LOCKED</strong>
                         </div>
-                        <span class="text-[9px] text-green-400 font-sans font-bold">100% ONLINE</span>
+                        <span class="text-[9px] text-amber-400 font-sans font-bold">DISABLED</span>
                     </div>
                 </div>
             </div>
@@ -9868,40 +9749,40 @@ async function loadAdminPaymentsTab() {
                                 </div>
                                 <div class="space-y-1.5">
                                     <label class="font-bold text-gray-300">Custom Static QR Image URL (Optional)</label>
-                                    <input type="text" id="adm-pay-custom-qr" value="${payConfig.custom_qr_url || ''}" oninput="updateAdminUpiPreview()" placeholder="https://... (Leave blank for Dynamic QR)" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2.5 text-xs text-gray-200 font-mono focus:outline-none focus:border-cyan-400">
+                                    <input type="text" id="adm-pay-custom-qr" ${disabledAttr} value="${locked ? '' : (payConfig.custom_qr_url || '')}" oninput="updateAdminUpiPreview()" placeholder="Disabled while financial lock is active" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2.5 text-xs text-gray-200 font-mono focus:outline-none focus:border-cyan-400 ${disabledCls}">
                                 </div>
                             </div>
 
                             <div class="pt-2">
-                                <button type="submit" class="w-full py-3.5 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-600 text-black font-black text-xs hover:brightness-110 transition-all glow-cyan btn-sweep flex items-center justify-center gap-2 cursor-pointer shadow-xl">
-                                    <i class="fa-solid fa-floppy-disk"></i> Save &amp; Apply UPI &amp; QR Receiving Setup
+                                <button type="submit" id="adm-btn-save-upi" ${disabledAttr} class="w-full py-3.5 rounded-xl bg-cyber-dark border border-amber-500/40 text-amber-300 font-black text-xs flex items-center justify-center gap-2 shadow-xl ${disabledCls}">
+                                    <i class="fa-solid fa-lock"></i> UPI &amp; QR Setup Locked (Compliance)
                                 </button>
                             </div>
                         </form>
                     </div>
 
-                    <!-- Right: Live Dynamic QR & Deep Link Simulator -->
+                    <!-- Right: Locked Compliance QR Preview -->
                     <div class="lg:col-span-5 bg-cyber-dark p-5 rounded-2xl border border-cyber-border space-y-4 shadow-xl flex flex-col justify-between">
                         <div class="space-y-2">
                             <div class="flex items-center justify-between border-b border-cyber-border pb-2.5">
                                 <span class="font-orbitron font-bold text-xs text-white flex items-center gap-1.5">
-                                    <i class="fa-solid fa-eye text-cyan-400"></i> LIVE REAL-TIME PREVIEW
+                                    <i class="fa-solid fa-lock text-amber-400"></i> PAYMENTS LOCKED PREVIEW
                                 </span>
-                                <span class="text-[10px] text-green-400 font-mono font-bold flex items-center gap-1">
-                                    <i class="fa-solid fa-circle text-[7px] animate-pulse"></i> Auto-Synced
+                                <span class="text-[10px] text-amber-400 font-mono font-bold flex items-center gap-1">
+                                    DISABLED
                                 </span>
                             </div>
-                            <p class="text-[11px] text-gray-400">This exact QR code and deep link will be rendered to players upon tournament checkout &amp; deposits.</p>
+                            <p class="text-[11px] text-gray-400">${FRONTEND_FINANCIAL_LOCK_DETAIL}</p>
 
                             <!-- QR Box -->
                             <div class="p-4 bg-cyber-card rounded-2xl border border-cyber-border flex flex-col items-center justify-center gap-3 text-center">
                                 <div class="p-2.5 bg-white rounded-2xl shadow-xl flex items-center justify-center">
-                                    <img id="adm-preview-qr-img" src="${qrCodeUrl}" alt="Live Preview QR" class="w-36 h-36 object-contain">
+                                    <img id="adm-preview-qr-img" src="${qrCodeUrl}" alt="Payments Locked Neutral QR" class="w-36 h-36 object-contain">
                                 </div>
                                 <div class="space-y-1 max-w-full overflow-hidden">
                                     <h5 id="adm-preview-payee-label" class="font-bold text-sm text-white truncate">${payeeName}</h5>
-                                    <p id="adm-preview-upi-label" class="text-xs font-mono text-cyan-300 font-bold truncate">${upiId}</p>
-                                    <p class="text-[10px] text-amber-400 font-mono">Sample Fee: ₹500 INR</p>
+                                    <p id="adm-preview-upi-label" class="text-xs font-mono text-gray-300 font-bold truncate">${upiId}</p>
+                                    <p class="text-[10px] text-amber-400 font-mono">Compliance Lock Active</p>
                                 </div>
                             </div>
                         </div>
@@ -9909,13 +9790,13 @@ async function loadAdminPaymentsTab() {
                         <!-- Deep Link Payload Inspector -->
                         <div class="space-y-2 pt-2">
                             <div class="p-2.5 rounded-xl bg-black/60 border border-cyber-border font-mono text-[10px] text-gray-300 break-all space-y-1">
-                                <span class="text-gray-500 block uppercase font-sans font-bold text-[9px]">Decoded NPCI Intent String:</span>
-                                <span id="adm-preview-payload" class="text-cyan-400/90">${testPayload}</span>
+                                <span class="text-gray-500 block uppercase font-sans font-bold text-[9px]">Decoded NPCI Intent String (Read-Only):</span>
+                                <span id="adm-preview-payload" class="text-gray-400">${testPayload}</span>
                             </div>
 
                             <div class="grid grid-cols-2 gap-2">
-                                <button type="button" onclick="testAdminUpiIntent()" class="py-2.5 rounded-xl bg-cyber-card border border-purple-500/50 hover:border-purple-400 text-purple-300 hover:text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer glow-violet">
-                                    <i class="fa-solid fa-bolt text-purple-400"></i> Test UPI Intent
+                                <button type="button" id="adm-btn-test-upi" onclick="testAdminUpiIntent()" ${disabledAttr} class="py-2.5 rounded-xl bg-cyber-card border border-cyber-border text-gray-400 font-bold text-xs transition-all flex items-center justify-center gap-1.5 ${disabledCls}">
+                                    <i class="fa-solid fa-lock text-amber-400"></i> UPI Intent Locked
                                 </button>
                                 <button type="button" onclick="copyUPIId(document.getElementById('adm-pay-upi-id')?.value || '${upiId}')" class="py-2.5 rounded-xl bg-cyber-card border border-cyber-border hover:border-cyan-400 text-gray-300 hover:text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer">
                                     <i class="fa-regular fa-copy"></i> Copy VPA
@@ -10004,8 +9885,8 @@ async function loadAdminPaymentsTab() {
                         </div>
 
                         <div class="pt-2">
-                            <button type="submit" class="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-green-600 text-black font-black text-xs hover:brightness-110 transition-all glow-cyan btn-sweep flex items-center justify-center gap-2 cursor-pointer shadow-xl">
-                                <i class="fa-solid fa-shield-halved"></i> Save &amp; Link Settlement Bank Details
+                            <button type="submit" id="adm-btn-save-bank" ${disabledAttr} class="w-full py-3.5 rounded-xl bg-cyber-dark border border-amber-500/40 text-amber-300 font-black text-xs flex items-center justify-center gap-2 shadow-xl ${disabledCls}">
+                                <i class="fa-solid fa-lock"></i> Settlement Bank Setup Locked (Compliance)
                             </button>
                         </div>
                     </form>
@@ -10091,8 +9972,8 @@ async function loadAdminPaymentsTab() {
                         </div>
 
                         <div class="pt-2">
-                            <button type="submit" class="w-full py-3.5 rounded-xl bg-gradient-to-r from-violet-600 to-pink-600 text-white font-black text-xs hover:brightness-110 transition-all glow-violet btn-sweep flex items-center justify-center gap-2 cursor-pointer shadow-xl">
-                                <i class="fa-solid fa-floppy-disk"></i> Save Gateway Preferences
+                            <button type="submit" id="adm-btn-save-gw" ${disabledAttr} class="w-full py-3.5 rounded-xl bg-cyber-dark border border-amber-500/40 text-amber-300 font-black text-xs flex items-center justify-center gap-2 shadow-xl ${disabledCls}">
+                                <i class="fa-solid fa-lock"></i> Gateway Preferences Locked (Compliance)
                             </button>
                         </div>
                     </form>
@@ -10125,8 +10006,8 @@ async function loadAdminPaymentsTab() {
                             <input type="text" id="adm-refund-reason" required value="Match dispute settlement / UPI reconciliation" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-green-400">
                         </div>
                         <div class="sm:col-span-3 pt-2">
-                            <button type="submit" class="w-full py-3.5 rounded-xl bg-gradient-to-r from-green-500 to-emerald-600 text-black font-black text-xs hover:brightness-110 transition-all glow-cyan btn-sweep flex items-center justify-center gap-2 cursor-pointer shadow-lg">
-                                <i class="fa-solid fa-money-bill-transfer"></i> Execute Instant Credit &amp; Log Audit Entry
+                            <button type="submit" id="adm-btn-refund-submit" ${disabledAttr} class="w-full py-3.5 rounded-xl bg-cyber-dark border border-amber-500/40 text-amber-300 font-black text-xs flex items-center justify-center gap-2 shadow-lg ${disabledCls}">
+                                <i class="fa-solid fa-lock"></i> Refunds &amp; Credits Locked (Compliance)
                             </button>
                         </div>
                     </form>
@@ -10160,7 +10041,6 @@ window.switchAdminPaymentSubTab = switchAdminPaymentSubTab;
 function updateAdminUpiPreview() {
     const upiInput = document.getElementById('adm-pay-upi-id');
     const payeeInput = document.getElementById('adm-pay-payee-name');
-    const customQrInput = document.getElementById('adm-pay-custom-qr');
     const qrImg = document.getElementById('adm-preview-qr-img');
     const payeeLabel = document.getElementById('adm-preview-payee-label');
     const upiLabel = document.getElementById('adm-preview-upi-label');
@@ -10168,14 +10048,12 @@ function updateAdminUpiPreview() {
 
     const upi = (upiInput?.value || "nexusarena@icici").trim();
     const name = (payeeInput?.value || "Nexus Gaming Arena").trim();
-    const customQr = (customQrInput?.value || "").trim();
 
     const payload = `upi://pay?pa=${upi}&pn=${encodeURIComponent(name)}&am=500&cu=INR&tn=${encodeURIComponent('Test Arena Payment')}`;
 
     if (qrImg) {
-        qrImg.src = (IS_PREVIEW_OR_UNKNOWN) 
-            ? NEUTRAL_QR_DATA_URI 
-            : (customQr || `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(payload)}`);
+        // Ignore custom_qr_url and prohibit external QR API requests while financial lock is active
+        qrImg.src = NEUTRAL_QR_DATA_URI;
     }
     if (payeeLabel) payeeLabel.innerText = name;
     if (upiLabel) upiLabel.innerText = upi;
@@ -10185,98 +10063,31 @@ window.updateAdminUpiPreview = updateAdminUpiPreview;
 
 function handleSaveUpiConfig(e) {
     if (e && e.preventDefault) e.preventDefault();
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-
-    const upi = (document.getElementById('adm-pay-upi-id')?.value || "").trim();
-    const name = (document.getElementById('adm-pay-payee-name')?.value || "").trim();
-    const mcc = document.getElementById('adm-pay-mcc')?.value || "7999";
-    const status = document.getElementById('adm-pay-upi-status')?.value || "ACTIVE";
-    const customQr = (document.getElementById('adm-pay-custom-qr')?.value || "").trim();
-
-    if (!upi || !name) {
-        showToast("Please enter a valid Merchant UPI ID and Payee Name", "error");
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
         return;
     }
-    if (!upi.includes('@')) {
-        showToast("Invalid UPI format! Must be in format user@bank", "error");
-        return;
-    }
-
-    savePaymentConfig({
-        upi_id: upi,
-        payee_name: name,
-        mcc_code: mcc,
-        upi_status: status,
-        custom_qr_url: customQr
-    });
-
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast("✅ Merchant UPI & Dynamic QR configuration saved and synchronized platform-wide!", "success");
-    loadAdminPaymentsTab();
 }
 window.handleSaveUpiConfig = handleSaveUpiConfig;
 
 function handleSaveBankConfig(e) {
     if (e && e.preventDefault) e.preventDefault();
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-
-    const holder = (document.getElementById('adm-bank-holder')?.value || "").trim();
-    const bankName = document.getElementById('adm-bank-name')?.value || "ICICI Bank";
-    const acc = (document.getElementById('adm-bank-acc')?.value || "").trim();
-    const accConfirm = (document.getElementById('adm-bank-acc-confirm')?.value || "").trim();
-    const ifsc = (document.getElementById('adm-bank-ifsc')?.value || "").trim().toUpperCase();
-    const type = document.getElementById('adm-bank-type')?.value || "CURRENT_NODAL_ESCROW";
-    const branch = (document.getElementById('adm-bank-branch')?.value || "").trim();
-
-    if (!holder || !acc || !ifsc) {
-        showToast("Please complete all mandatory bank account fields", "error");
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
         return;
     }
-    if (acc !== accConfirm) {
-        showToast("Account numbers do not match! Please verify both fields.", "error");
-        return;
-    }
-    if (ifsc.length < 11) {
-        showToast("Invalid IFSC Code! IFSC must be exactly 11 characters.", "error");
-        return;
-    }
-
-    savePaymentConfig({
-        bank_account_holder: holder,
-        bank_name: bankName,
-        bank_account_number: acc,
-        bank_ifsc: ifsc,
-        bank_account_type: type,
-        bank_branch: branch
-    });
-
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast("🏦 Settlement Bank Account details verified & linked to Escrow Nodal Ledger!", "success");
-    loadAdminPaymentsTab();
 }
 window.handleSaveBankConfig = handleSaveBankConfig;
 
 function handleSaveGatewayConfig(e) {
     if (e && e.preventDefault) e.preventDefault();
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-
-    const activeGw = document.getElementById('adm-gw-active')?.value || "RAZORPAY";
-    const gwEnv = document.getElementById('adm-gw-env')?.value || "LIVE";
-    const rzpKey = (document.getElementById('adm-rzp-key')?.value || "").trim();
-    const cfApp = (document.getElementById('adm-cf-app')?.value || "").trim();
-    const autoRec = Boolean(document.getElementById('adm-auto-reconcile')?.checked);
-
-    savePaymentConfig({
-        active_gateway: activeGw,
-        gateway_environment: gwEnv,
-        razorpay_key_id: rzpKey,
-        cashfree_app_id: cfApp,
-        auto_reconcile: autoRec
-    });
-
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`💳 Gateway settings updated: Rail set to ${activeGw} (${gwEnv}). Private API secrets remain vaulted server-side.`, "success");
-    loadAdminPaymentsTab();
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return;
+    }
 }
 window.handleSaveGatewayConfig = handleSaveGatewayConfig;
 
@@ -10316,68 +10127,40 @@ function updateAdminBankIfscDefault(bankName) {
 window.updateAdminBankIfscDefault = updateAdminBankIfscDefault;
 
 function testAdminUpiIntent() {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const payConfig = getPaymentConfig();
-    const upi = (document.getElementById('adm-pay-upi-id')?.value || payConfig.upi_id || "nexusarena@icici").trim();
-    const name = (document.getElementById('adm-pay-payee-name')?.value || payConfig.payee_name || "Nexus Gaming Arena").trim();
-
-    launchUpiApp('phonepe', 500, 'Admin Diagnostic Test', 'TEST_' + Date.now().toString().slice(-6));
-    showToast(`📱 Diagnostic: Attempting to launch UPI app with VPA: ${upi}...`, 'info');
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return null;
+    }
+    return null;
 }
 window.testAdminUpiIntent = testAdminUpiIntent;
 
 function runPaymentDiagnosticTest() {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const payConfig = getPaymentConfig();
-    const upi = payConfig.upi_id;
-    const acc = payConfig.bank_account_number;
-    const ifsc = payConfig.bank_ifsc;
-
-    showToast("🔍 Running Payment Receiving Diagnostics...", "info");
-
-    setTimeout(() => {
-        let issues = [];
-        if (!upi || !upi.includes('@')) issues.push("Invalid UPI VPA");
-        if (!acc || acc.length < 9) issues.push("Invalid Bank Account Number");
-        if (!ifsc || ifsc.length !== 11) issues.push("Invalid IFSC Code");
-
-        if (issues.length === 0) {
-            if (typeof playCyberSound === 'function') playCyberSound('success');
-            showToast(`✅ Diagnostic Passed: Receiving VPA (${upi}) & Bank (${payConfig.bank_name}) are 100% operational!`, "success");
-        } else {
-            if (typeof playCyberSound === 'function') playCyberSound('error');
-            showToast(`⚠️ Diagnostic Warning: ${issues.join(', ')}`, "warning");
-        }
-    }, 600);
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return;
+    }
 }
 window.runPaymentDiagnosticTest = runPaymentDiagnosticTest;
 
 function resetPaymentConfigDefaults() {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    localStorage.removeItem("nexus_payment_config");
-    state.paymentConfig = { ...DEFAULT_PAYMENT_CONFIG };
-    syncPaymentConfigEverywhere(DEFAULT_PAYMENT_CONFIG);
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast("🔄 Payment configuration reset to factory defaults (nexusarena@icici)", "info");
-    loadAdminPaymentsTab();
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
+        return;
+    }
 }
 window.resetPaymentConfigDefaults = resetPaymentConfigDefaults;
 
 function handleAdminRefund(e) {
     if (e && e.preventDefault) e.preventDefault();
-    playCyberSound('click');
-    const username = (document.getElementById("adm-refund-username")?.value || "").trim();
-    const amount = Number(document.getElementById("adm-refund-amount")?.value) || 0;
-
-    if (!username || amount <= 0) {
-        showToast("Please enter valid username and amount", "error");
+    if (isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'warning');
         return;
     }
-
-    playCyberSound('success');
-    showToast(`💰 Double-entry refund request of ₹${amount.toLocaleString('en-IN')} queued for user ${username}!`, "success");
-    const amountInput = document.getElementById("adm-refund-amount");
-    if (amountInput) amountInput.value = "";
 }
 
 // ==========================================

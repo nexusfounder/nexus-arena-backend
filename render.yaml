@@ -5,7 +5,7 @@ services:
     region: singapore # Closest free region to India (low latency for Mumbai/Delhi)
     plan: free
     buildCommand: "pip install -r requirements.txt"
-    startCommand: "python -c \"from app.database import init_db; init_db()\" && uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+    startCommand: "python -c \"from app.database import verify_production_db_readiness; verify_production_db_readiness()\" && uvicorn app.main:app --host 0.0.0.0 --port $PORT"
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0

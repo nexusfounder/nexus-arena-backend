@@ -29,14 +29,6 @@ from .config import (
 
 logger = logging.getLogger(__name__)
 
-
-
-# Ensure data directory exists
-
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-
-
 # Re-export Turso libSQL compatibility components
 
 from .turso_adapter import (
@@ -52,6 +44,10 @@ from .turso_adapter import (
     NexusConnection,
 
     turso_connect,
+
+    make_readonly_cursor,
+
+    make_readonly_connection,
 
 )
 
@@ -124,6 +120,7 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
                 code="PATH_REDIRECTION_PROHIBITED"
             )
         target_path = Path(db_path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(target_path), timeout=20.0)
         conn.row_factory = sqlite3.Row
         try:
@@ -167,7 +164,9 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
                 )
             return turso_connect(turso_url, auth_token=turso_token)
         else:
-            conn = sqlite3.connect(str(config.DB_PATH), timeout=20.0)
+            db_file = Path(config.DB_PATH)
+            db_file.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(db_file), timeout=20.0)
             conn.row_factory = sqlite3.Row
             try:
                 conn.execute("PRAGMA journal_mode=WAL;")
@@ -182,7 +181,9 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
             return conn
 
     else:  # development
-        conn = sqlite3.connect(str(config.DB_PATH), timeout=20.0)
+        db_file = Path(config.DB_PATH)
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_file), timeout=20.0)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA journal_mode=WAL;")
@@ -196,6 +197,87 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
             raise  # re-raise original exception
         return conn
 
+
+def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
+    """
+    Strictly read-only connection gateway:
+    - Production: requires TURSO_DATABASE_URL + dedicated TURSO_READONLY_AUTH_TOKEN.
+      Never falls back to RW TURSO_AUTH_TOKEN or local SQLite.
+    - Test/Development: opens existing SQLite file with URI ?mode=ro and PRAGMA query_only=ON.
+      Never creates directories, database files, or WAL files.
+    Wraps the resulting connection in a closure-captured read-only proxy.
+    """
+    from . import config
+    env = config.resolve_nexus_env()
+
+    if db_path is not None:
+        if env != "test":
+            raise NexusDatabaseUnavailableError(
+                f"Explicit database path redirection is prohibited outside 'test' environment (current: '{env}').",
+                code="PATH_REDIRECTION_PROHIBITED",
+            )
+        engine = os.environ.get("TEST_DATABASE_ENGINE", getattr(config, "TEST_DATABASE_ENGINE", "sqlite")).strip().lower()
+        if engine == "turso":
+            raise NexusDatabaseUnavailableError(
+                "Explicit database path redirection is prohibited when TEST_DATABASE_ENGINE is 'turso'.",
+                code="PATH_REDIRECTION_PROHIBITED",
+            )
+        target_path = Path(db_path).resolve()
+        if not target_path.exists():
+            raise NexusDatabaseUnavailableError(
+                f"Read-only database target does not exist: {target_path}",
+                code="READONLY_DB_MISSING",
+            )
+        raw_conn = sqlite3.connect(f"file:{target_path}?mode=ro", uri=True, timeout=20.0)
+        raw_conn.row_factory = sqlite3.Row
+        try:
+            raw_conn.execute("PRAGMA query_only = ON;")
+        except Exception:
+            raw_conn.close()
+            raise
+        return make_readonly_connection(raw_conn)
+
+    if env == "production":
+        turso_url = os.environ.get("TURSO_DATABASE_URL", config.TURSO_DATABASE_URL).strip()
+        ro_token = os.environ.get("TURSO_READONLY_AUTH_TOKEN", getattr(config, "TURSO_READONLY_AUTH_TOKEN", "")).strip()
+        if not turso_url:
+            raise NexusDatabaseUnavailableError(
+                "Production read-only DB check requires TURSO_DATABASE_URL. Silent fallback to local SQLite is prohibited.",
+                code="MISSING_TURSO_URL",
+            )
+        if not ro_token:
+            raise NexusDatabaseUnavailableError(
+                "Production read-only DB check requires TURSO_READONLY_AUTH_TOKEN. Fallback to RW TURSO_AUTH_TOKEN or SQLite is strictly prohibited.",
+                code="MISSING_TURSO_RO_TOKEN",
+            )
+        return make_readonly_connection(turso_connect(turso_url, auth_token=ro_token))
+
+    if env == "test":
+        engine = os.environ.get("TEST_DATABASE_ENGINE", config.TEST_DATABASE_ENGINE).strip().lower()
+        if engine == "turso":
+            turso_url = os.environ.get("TURSO_DATABASE_URL", config.TURSO_DATABASE_URL).strip()
+            ro_token = os.environ.get("TURSO_READONLY_AUTH_TOKEN", getattr(config, "TURSO_READONLY_AUTH_TOKEN", "")).strip()
+            if not turso_url or not ro_token:
+                raise NexusDatabaseUnavailableError(
+                    "TEST_DATABASE_ENGINE=turso read-only mode requires TURSO_DATABASE_URL and TURSO_READONLY_AUTH_TOKEN.",
+                    code="MISSING_TURSO_RO_CONFIG",
+                )
+            return make_readonly_connection(turso_connect(turso_url, auth_token=ro_token))
+
+    target_path = Path(os.environ.get("NEXUS_TEST_DB_PATH") or config.DB_PATH).resolve()
+    if not target_path.exists():
+        raise NexusDatabaseUnavailableError(
+            f"Read-only database target does not exist: {target_path}",
+            code="READONLY_DB_MISSING",
+        )
+    raw_conn = sqlite3.connect(f"file:{target_path}?mode=ro", uri=True, timeout=20.0)
+    raw_conn.row_factory = sqlite3.Row
+    try:
+        raw_conn.execute("PRAGMA query_only = ON;")
+    except Exception:
+        raw_conn.close()
+        raise
+    return make_readonly_connection(raw_conn)
 
 
 def _run_phase2c_milestone1_schema(cursor):
@@ -2884,6 +2966,66 @@ def _run_init_schema(conn, suppress_credential_backup: bool = False):
 
         logger.warning(f"[CloudSync] Startup sync notice: {cs_err}")
 
+
+
+def verify_production_db_readiness(db_path: Optional[Union[str, Path]] = None) -> bool:
+    """
+    Strictly read-only startup preflight verification.
+    Validates secrets and verifies existing schema, required columns, users queryability,
+    and canonical governance anchor presence using get_readonly_db_connection().
+    Never performs DDL, DML, migrations, seeding, credential backups, or cloud sync.
+    """
+    from . import config
+    is_valid, msg = config.validate_production_secrets()
+    if not is_valid:
+        raise RuntimeError(f"Production DB readiness halted: {msg}")
+
+    required_tables = (
+        "users",
+        "tournaments",
+        "tournament_participants",
+        "accounts",
+        "ledger_entries",
+        "coin_ledger_entries",
+        "payment_orders",
+        "canonical_governance_anchor",
+    )
+
+    conn = get_readonly_db_connection(db_path=db_path)
+    try:
+        conn.execute("SELECT 1;").fetchone()
+
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table';"
+        ).fetchall()
+        found_tables = {r[0] if isinstance(r, tuple) else r["name"] for r in rows}
+        missing_tables = [t for t in required_tables if t not in found_tables]
+        if missing_tables:
+            raise RuntimeError(
+                f"Production DB readiness halted: Missing required schema table(s): {missing_tables}. "
+                "Production startup never provisions schema."
+            )
+
+        user_cols_rows = conn.execute("PRAGMA table_info(users);").fetchall()
+        user_cols = {r[1] if isinstance(r, tuple) else r["name"] for r in user_cols_rows}
+        missing_cols = [c for c in ("token_version", "updated_at") if c not in user_cols]
+        if missing_cols:
+            raise RuntimeError(
+                f"Production DB readiness halted: Missing required 'users' column(s): {missing_cols}."
+            )
+
+        conn.execute("SELECT 1 FROM users LIMIT 1;").fetchone()
+        anchor_row = conn.execute(
+            "SELECT id FROM canonical_governance_anchor WHERE id = 1;"
+        ).fetchone()
+        if not anchor_row:
+            raise RuntimeError(
+                "Production DB readiness halted: canonical_governance_anchor row (id=1) is missing."
+            )
+    finally:
+        conn.close()
+
+    return True
 
 
 def init_db(

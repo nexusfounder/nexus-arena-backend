@@ -9,7 +9,7 @@ from .ledger import record_transaction, get_or_create_user_account, MonetaryOper
 from .coin_ledger import record_coin_transaction
 from .config import (
     PLATFORM_ESCROW_ACCOUNT_ID, PLATFORM_REVENUE_ACCOUNT_ID,
-    MATCH_CONFIRMATION_TIMEOUT_SECONDS, FINANCIAL_TRANSACTIONS_ACTIVE
+    MATCH_CONFIRMATION_TIMEOUT_SECONDS
 )
 
 # K-factor for Elo rating updates

@@ -45,38 +45,40 @@ _logger = logging.getLogger("nexus.config")
 
 _env_secret = os.environ.get("NEXUS_SECRET_KEY")
 
+_cloud_env = bool(
+    os.environ.get("RENDER") == "true"
+    or os.environ.get("RENDER_SERVICE_ID")
+    or os.environ.get("AWS_EXECUTION_ENV")
+    or os.environ.get("FLY_APP_NAME")
+)
+_raw_nexus_env = (os.environ.get("NEXUS_ENV") or "").strip().lower()
+_is_prod_import = _cloud_env or (_raw_nexus_env == "production") or (
+    not _raw_nexus_env
+    and os.environ.get("NEXUS_ISOLATED_TEST_MODE") != "true"
+    and not os.environ.get("NEXUS_TEST_DB_PATH")
+    and not DEBUG
+)
+
 if _env_secret:
-
     SECRET_KEY = _env_secret
-
-elif DEBUG:
-
+elif DEBUG and not _cloud_env:
     SECRET_KEY = "nexus_arena_dev_debug_secret_key_for_local_testing_only_2026"
-
     _logger.warning("⚠️ Running with developer debug SECRET_KEY in local DEBUG mode. Set NEXUS_SECRET_KEY in production.")
-
+elif _is_prod_import:
+    # Never create directories or write local secret files during production import.
+    # Startup fails closed in validate_production_secrets() when NEXUS_SECRET_KEY is absent.
+    SECRET_KEY = ""
 else:
-
-    # High-entropy production fallback: persist unique server instance secret
-
+    # Local non-production development/test secret fallback
     _secret_file = BASE_DIR / "data" / ".nexus_secret"
-
     try:
-
         if _secret_file.exists():
-
             SECRET_KEY = _secret_file.read_text(encoding="utf-8").strip()
-
         else:
-
             SECRET_KEY = secrets.token_urlsafe(64)
-
             _secret_file.parent.mkdir(parents=True, exist_ok=True)
-
             _secret_file.write_text(SECRET_KEY, encoding="utf-8")
-
     except Exception:
-
         SECRET_KEY = secrets.token_urlsafe(64)
 
 
@@ -189,21 +191,41 @@ else:
 
 
 
-# Central Financial Kill-Switch (Defaults strictly to False in all environments)
+# Central Financial Kill-Switch (Permanently locked False in all configurations)
 
 FINANCIAL_LOCKED_DETAIL: str = "Monetary transactions are currently disabled pending regulatory and legal compliance."
 
-FINANCIAL_TRANSACTIONS_ACTIVE: bool = os.environ.get("NEXUS_ENABLE_FINANCIAL_TRANSACTIONS", "false").strip().lower() == "true"
+FINANCIAL_TRANSACTIONS_ACTIVE: bool = False
 
 
 def is_financial_transactions_active() -> bool:
     """
-    Fail-closed evaluator for FINANCIAL_TRANSACTIONS_ACTIVE.
-    Returns True ONLY when the config attribute exists and is strictly bool(True).
-    Missing, None, strings ('false', 'true', 'yes'), integers, or malformed values fail closed to False.
+    Unconditional fail-closed financial lock.
+    Always returns False regardless of environment variables or runtime module overrides.
     """
-    val = sys.modules[__name__].__dict__.get("FINANCIAL_TRANSACTIONS_ACTIVE", None)
-    return type(val) is bool and val is True
+    return False
+
+
+def is_timeout_worker_enabled() -> bool:
+    """
+    Fail-closed timeout reconciliation worker gate.
+    Permanently disabled (False) in production — environment opt-in alone cannot authorize
+    autonomous background DB writes. Preserved only in non-production isolated test/dev modes.
+    """
+    try:
+        env = resolve_nexus_env()
+    except Exception:
+        return False
+    if env == "production":
+        return False
+    if os.environ.get("NEXUS_ENABLE_TIMEOUT_WORKER", "").strip().lower() == "false":
+        return False
+    if env == "test" and (
+        os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true"
+        or bool(os.environ.get("NEXUS_TEST_DB_PATH"))
+    ):
+        return True
+    return os.environ.get("NEXUS_ENABLE_TIMEOUT_WORKER", "").strip().lower() == "true"
 
 
 
@@ -345,6 +367,8 @@ except Exception:
 TURSO_DATABASE_URL: str = os.environ.get("TURSO_DATABASE_URL", "").strip()
 
 TURSO_AUTH_TOKEN: str = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
+
+TURSO_READONLY_AUTH_TOKEN: str = os.environ.get("TURSO_READONLY_AUTH_TOKEN", "").strip()
 
 TURSO_REGION: str = os.environ.get("TURSO_REGION", "aws-ap-south-1").strip()
 
