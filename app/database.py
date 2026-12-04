@@ -135,19 +135,19 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
             raise
         return conn
 
-    if env == "production":
+    if env in ("production", "staging"):
         turso_url = os.environ.get("TURSO_DATABASE_URL", config.TURSO_DATABASE_URL).strip()
         turso_token = os.environ.get("TURSO_AUTH_TOKEN", config.TURSO_AUTH_TOKEN).strip()
         if not turso_url:
             raise NexusDatabaseUnavailableError(
-                "Production environment detected but TURSO_DATABASE_URL is not configured. "
-                "Silent fallback to local SQLite is strictly prohibited in production.",
+                f"{env.capitalize()} environment detected but TURSO_DATABASE_URL is not configured. "
+                "Silent fallback to local SQLite is strictly prohibited.",
                 code="MISSING_TURSO_URL"
             )
         if not turso_token:
             raise NexusDatabaseUnavailableError(
-                "Production environment detected but TURSO_AUTH_TOKEN is not configured. "
-                "Silent fallback to local SQLite is strictly prohibited in production.",
+                f"{env.capitalize()} environment detected but TURSO_AUTH_TOKEN is not configured. "
+                "Silent fallback to local SQLite is strictly prohibited.",
                 code="MISSING_TURSO_TOKEN"
             )
         return turso_connect(turso_url, auth_token=turso_token)
@@ -180,7 +180,7 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
                 raise  # re-raise original exception
             return conn
 
-    else:  # development
+    elif env == "development":
         db_file = Path(config.DB_PATH)
         db_file.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_file), timeout=20.0)
@@ -196,6 +196,11 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
                 pass
             raise  # re-raise original exception
         return conn
+
+    raise NexusDatabaseUnavailableError(
+        f"Unsupported environment '{env}' for database connection.",
+        code="UNSUPPORTED_ENV",
+    )
 
 
 def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
@@ -237,22 +242,22 @@ def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
             raise
         return make_readonly_connection(raw_conn)
 
-    if env == "production":
+    if env in ("production", "staging"):
         turso_url = os.environ.get("TURSO_DATABASE_URL", config.TURSO_DATABASE_URL).strip()
         ro_token = os.environ.get("TURSO_READONLY_AUTH_TOKEN", getattr(config, "TURSO_READONLY_AUTH_TOKEN", "")).strip()
         if not turso_url:
             raise NexusDatabaseUnavailableError(
-                "Production read-only DB check requires TURSO_DATABASE_URL. Silent fallback to local SQLite is prohibited.",
+                f"{env.capitalize()} read-only DB check requires TURSO_DATABASE_URL. Silent fallback to local SQLite is prohibited.",
                 code="MISSING_TURSO_URL",
             )
         if not ro_token:
             raise NexusDatabaseUnavailableError(
-                "Production read-only DB check requires TURSO_READONLY_AUTH_TOKEN. Fallback to RW TURSO_AUTH_TOKEN or SQLite is strictly prohibited.",
+                f"{env.capitalize()} read-only DB check requires TURSO_READONLY_AUTH_TOKEN. Fallback to RW TURSO_AUTH_TOKEN or SQLite is strictly prohibited.",
                 code="MISSING_TURSO_RO_TOKEN",
             )
         return make_readonly_connection(turso_connect(turso_url, auth_token=ro_token))
 
-    if env == "test":
+    elif env == "test":
         engine = os.environ.get("TEST_DATABASE_ENGINE", config.TEST_DATABASE_ENGINE).strip().lower()
         if engine == "turso":
             turso_url = os.environ.get("TURSO_DATABASE_URL", config.TURSO_DATABASE_URL).strip()
@@ -263,8 +268,15 @@ def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
                     code="MISSING_TURSO_RO_CONFIG",
                 )
             return make_readonly_connection(turso_connect(turso_url, auth_token=ro_token))
+        target_path = Path(os.environ.get("NEXUS_TEST_DB_PATH") or config.DB_PATH).resolve()
+    elif env == "development":
+        target_path = Path(config.DB_PATH).resolve()
+    else:
+        raise NexusDatabaseUnavailableError(
+            f"Unsupported environment '{env}' for read-only database connection.",
+            code="UNSUPPORTED_ENV",
+        )
 
-    target_path = Path(os.environ.get("NEXUS_TEST_DB_PATH") or config.DB_PATH).resolve()
     if not target_path.exists():
         raise NexusDatabaseUnavailableError(
             f"Read-only database target does not exist: {target_path}",
@@ -1047,7 +1059,9 @@ def migrate_batch1bb_otp_schema(conn) -> dict:
         # Reconcile existing NULL, empty, or duplicate challenge_ids
         cursor.execute("SELECT id, challenge_id FROM otp_codes ORDER BY created_at ASC;")
         seen_cids = set()
-        for r_id, cid in cursor.fetchall():
+        for row in cursor.fetchall():
+            r_id = row[0]
+            cid = row[1]
             if not cid or cid.strip() == "" or cid in seen_cids:
                 new_cid = str(uuid.uuid4())
                 cursor.execute("UPDATE otp_codes SET challenge_id = ? WHERE id = ?;", (new_cid, r_id))
@@ -1110,7 +1124,7 @@ def migrate_batch1bb_otp_schema(conn) -> dict:
         raise RuntimeError(f"Batch 1B-B migration failed: {e}") from e
 
 
-def _run_init_schema(conn, suppress_credential_backup: bool = False):
+def _run_init_schema(conn, suppress_credential_backup: bool = False, skip_admin_bootstrap: bool = False):
 
     if conn.row_factory is None:
 
@@ -2597,7 +2611,10 @@ def _run_init_schema(conn, suppress_credential_backup: bool = False):
 
         conn.commit()
 
-
+    if skip_admin_bootstrap:
+        cursor.execute("UPDATE users SET updated_at = created_at WHERE updated_at IS NULL AND created_at IS NOT NULL;")
+        conn.commit()
+        return
 
     # Ensure Master Admin account exists and load persistent credentials
 
@@ -2845,7 +2862,7 @@ def _run_init_schema(conn, suppress_credential_backup: bool = False):
 
             desired_hash = saved_creds["password_hash"]
 
-        elif os.environ.get("NEXUS_ISOLATED_TEST_MODE", "").strip().lower() == "true":
+        elif config.is_isolated_test_mode():
 
             # In isolated test harness, generate a secure random passphrase if none provided
 
@@ -3031,7 +3048,8 @@ def verify_production_db_readiness(db_path: Optional[Union[str, Path]] = None) -
 def init_db(
     conn: Optional[Any] = None,
     db_path: Optional[Union[str, Path]] = None,
-    suppress_credential_backup: bool = False
+    suppress_credential_backup: bool = False,
+    skip_admin_bootstrap: bool = False,
 ):
     """Initializes database schema and populates starter seed data."""
     is_external_conn = conn is not None
@@ -3050,7 +3068,11 @@ def init_db(
         if env == "production":
             # Early validation ping in production
             active_conn.execute("SELECT 1;")
-        _run_init_schema(active_conn, suppress_credential_backup=suppress_credential_backup)
+        _run_init_schema(
+            active_conn,
+            suppress_credential_backup=suppress_credential_backup,
+            skip_admin_bootstrap=skip_admin_bootstrap,
+        )
     finally:
         if not is_external_conn and active_conn:
             active_conn.close()

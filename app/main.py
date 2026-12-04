@@ -688,10 +688,17 @@ async def dispatch_otp_code(identifier: str, code: str, otp_type: str = "PHONE")
                     "message": "Email delivery service encountered an error."
                 }
 
-        # Sandbox / Test simulation mode strictly gated behind test flags
+        # Sandbox / Test simulation mode strictly gated behind resolved 'test' environment + test flags
+        try:
+            _resolved_mail_env = _resolve_nexus_env_import()
+        except Exception:
+            _resolved_mail_env = None
         is_test_mode = (
-            os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true" or
-            os.environ.get("ENABLE_SANDBOX_SMS_SIMULATION") == "true"
+            _resolved_mail_env == "test"
+            and (
+                os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true"
+                or os.environ.get("ENABLE_SANDBOX_SMS_SIMULATION") == "true"
+            )
         )
         if is_test_mode:
             logger.info(f"[EMAIL GATEWAY SANDBOX]: Simulated email dispatch to {masked_email}.")

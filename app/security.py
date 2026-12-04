@@ -526,19 +526,27 @@ def decode_key_bytes(raw_val: str | bytes | None, secret_name: str = "SECRET_KEY
 DEFAULT_DEV_OTP_KEY = b"nga_otp_dev_secret_key_32bytes_min_entropy_2026_test!"
 DEFAULT_DEV_RATE_LIMIT_KEY = b"nga_rate_dev_secret_key_32bytes_min_entropy_2026_test!"
 
+def _is_resolved_test_env() -> bool:
+    """Returns True only when the central environment resolver confirms 'test' mode."""
+    try:
+        return config.resolve_nexus_env() == "test"
+    except Exception:
+        return False
+
+
 def get_otp_secret_key() -> bytes:
     """Returns dedicated NEXUS_OTP_SECRET_KEY, rejecting insecure fallbacks."""
     raw = os.environ.get("NEXUS_OTP_SECRET_KEY")
     if raw:
         return decode_key_bytes(raw, "NEXUS_OTP_SECRET_KEY")
-    # In test/dev mode, if explicitly test environment:
-    if (
-        os.environ.get("NEXUS_TEST_MODE") == "1" or 
-        os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true" or
-        os.environ.get("NEXUS_ENV") == "test" or
-        os.environ.get("PYTEST_CURRENT_TEST") or 
-        "testclient" in os.environ.get("HTTP_USER_AGENT", "") or
-        any("test" in arg.lower() for arg in sys.argv)
+    # In test mode, require both explicit test flag AND resolved 'test' environment
+    if _is_resolved_test_env() and (
+        os.environ.get("NEXUS_TEST_MODE") == "1"
+        or os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true"
+        or os.environ.get("NEXUS_ENV") == "test"
+        or os.environ.get("PYTEST_CURRENT_TEST")
+        or "testclient" in os.environ.get("HTTP_USER_AGENT", "")
+        or any("test" in arg.lower() for arg in sys.argv)
     ):
         return DEFAULT_DEV_OTP_KEY
     raise ValueError("NEXUS_OTP_SECRET_KEY is required and must be configured with >=32 bytes of entropy.")
@@ -601,13 +609,13 @@ def get_rate_limit_secret_key() -> bytes:
     raw = os.environ.get("NEXUS_RATE_LIMIT_SECRET_KEY")
     if raw:
         return decode_key_bytes(raw, "NEXUS_RATE_LIMIT_SECRET_KEY")
-    if (
-        os.environ.get("NEXUS_TEST_MODE") == "1" or 
-        os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true" or
-        os.environ.get("NEXUS_ENV") == "test" or
-        os.environ.get("PYTEST_CURRENT_TEST") or 
-        "testclient" in os.environ.get("HTTP_USER_AGENT", "") or
-        any("test" in arg.lower() for arg in sys.argv)
+    if _is_resolved_test_env() and (
+        os.environ.get("NEXUS_TEST_MODE") == "1"
+        or os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true"
+        or os.environ.get("NEXUS_ENV") == "test"
+        or os.environ.get("PYTEST_CURRENT_TEST")
+        or "testclient" in os.environ.get("HTTP_USER_AGENT", "")
+        or any("test" in arg.lower() for arg in sys.argv)
     ):
         return DEFAULT_DEV_RATE_LIMIT_KEY
     raise ValueError("NEXUS_RATE_LIMIT_SECRET_KEY is required and must be configured with >=32 bytes of entropy.")
@@ -983,8 +991,10 @@ _GOOGLE_TEST_PUBLIC_KEYS: Dict[str, Any] = {}
 
 def set_google_test_public_keys(keys_dict: Dict[str, Any]):
     """Testing hook for isolated regression tests without hitting external network."""
-    if os.environ.get("NEXUS_ISOLATED_TEST_MODE") != "true":
-        raise RuntimeError("Google test public keys can only be injected in isolated test mode (NEXUS_ISOLATED_TEST_MODE='true').")
+    if not config.is_isolated_test_mode():
+        raise RuntimeError(
+            "Google test public keys can only be injected in isolated test mode with resolved 'test' environment (NEXUS_ISOLATED_TEST_MODE='true')."
+        )
     global _GOOGLE_TEST_PUBLIC_KEYS
     _GOOGLE_TEST_PUBLIC_KEYS = keys_dict
 
@@ -995,7 +1005,7 @@ def clear_google_test_public_keys():
 
 def get_google_public_key(kid: str) -> Any:
     """Resolves RSA public key for Google/Firebase kid."""
-    if _GOOGLE_TEST_PUBLIC_KEYS and kid in _GOOGLE_TEST_PUBLIC_KEYS:
+    if _GOOGLE_TEST_PUBLIC_KEYS and kid in _GOOGLE_TEST_PUBLIC_KEYS and config.is_isolated_test_mode():
         return _GOOGLE_TEST_PUBLIC_KEYS[kid]
 
     now = time.time()

@@ -9,6 +9,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
+      - key: NEXUS_ENV
+        value: production
       - key: NEXUS_SECRET_KEY
         generateValue: true
       - key: SUPABASE_URL

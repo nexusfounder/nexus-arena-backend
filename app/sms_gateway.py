@@ -112,10 +112,19 @@ async def send_sms_otp(phone_number: str, otp_code: str) -> Dict[str, Any]:
                 "message": "MSG91 telecom service unreachable."
             }
 
-    # 3. Development / Sandbox Mode (Strictly gated behind isolated test mode)
+    # 3. Development / Sandbox Mode (Strictly gated behind resolved 'test' environment + test flags)
+    from .config import resolve_nexus_env
+
+    try:
+        _resolved_sms_env = resolve_nexus_env()
+    except Exception:
+        _resolved_sms_env = None
     is_test_mode = (
-        os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true" or
-        os.environ.get("ENABLE_SANDBOX_SMS_SIMULATION") == "true"
+        _resolved_sms_env == "test"
+        and (
+            os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true"
+            or os.environ.get("ENABLE_SANDBOX_SMS_SIMULATION") == "true"
+        )
     )
     if is_test_mode:
         logger.info(f"[SMS GATEWAY SANDBOX]: Simulated telecom dispatch to +91 {masked_phone}.")

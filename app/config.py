@@ -61,7 +61,7 @@ _is_prod_import = _cloud_env or (_raw_nexus_env == "production") or (
 
 if _env_secret:
     SECRET_KEY = _env_secret
-elif DEBUG and not _cloud_env:
+elif DEBUG and not _cloud_env and _raw_nexus_env not in ("production", "staging"):
     SECRET_KEY = "nexus_arena_dev_debug_secret_key_for_local_testing_only_2026"
     _logger.warning("⚠️ Running with developer debug SECRET_KEY in local DEBUG mode. Set NEXUS_SECRET_KEY in production.")
 elif _is_prod_import:
@@ -271,94 +271,73 @@ def is_cloud_sync_disabled_in_config(direction: str = "both") -> bool:
 # Multi-Factor Operational Environment Resolution
 
 def resolve_nexus_env() -> str:
-
     """
-
     Multi-Factor Operational Environment Resolver:
-
     Layer 1: Cloud Deployment Indicators (RENDER, AWS_EXECUTION_ENV, FLY_APP_NAME, RENDER_SERVICE_ID).
-
-    Layer 2: Explicit NEXUS_ENV ('production', 'development', 'test').
-
-    Layer 3: Local Safety and Test Flags (NEXUS_ISOLATED_TEST_MODE, NEXUS_DEBUG).
-
+    Layer 2: Explicit NEXUS_ENV ('production', 'staging', 'development', 'test').
+    Layer 3: Dynamic local test/debug flags (NEXUS_ISOLATED_TEST_MODE, NEXUS_TEST_MODE, NEXUS_TEST_DB_PATH, NEXUS_DEBUG).
+    Fails closed on any production/cloud contradiction with debug/test overrides.
     """
-
     cloud_detected = bool(
-
         os.environ.get("RENDER") == "true"
-
         or os.environ.get("RENDER_SERVICE_ID")
-
         or os.environ.get("AWS_EXECUTION_ENV")
-
         or os.environ.get("FLY_APP_NAME")
-
     )
-
     raw_env = os.environ.get("NEXUS_ENV")
-
     clean_env = raw_env.strip().lower() if raw_env else None
 
-
+    debug_active = (os.environ.get("NEXUS_DEBUG") or "").strip().lower() in ("true", "1", "yes")
+    iso_active = (os.environ.get("NEXUS_ISOLATED_TEST_MODE") or "").strip().lower() in ("true", "1", "yes")
+    test_mode_active = (os.environ.get("NEXUS_TEST_MODE") or "").strip().lower() in ("1", "true", "yes")
+    test_db_path_active = bool((os.environ.get("NEXUS_TEST_DB_PATH") or "").strip())
+    has_test_or_debug_override = debug_active or iso_active or test_mode_active or test_db_path_active
 
     # Contradiction Detection: Cloud indicator present while claiming dev/test
-
     if cloud_detected and clean_env in ("development", "test"):
-
         raise ValueError(
-
             "CONTRADICTION DETECTED: Cloud deployment environment detected while NEXUS_ENV is set to "
-
             f"'{clean_env}'. Production cannot run in development/test mode."
-
         )
 
-
+    # Contradiction Detection: Production/staging or cloud markers cannot coexist with test/debug flags
+    if (cloud_detected or clean_env in ("production", "staging")) and has_test_or_debug_override:
+        raise ValueError(
+            "CONTRADICTION DETECTED: Production/staging or cloud environment cannot coexist with "
+            "NEXUS_DEBUG, NEXUS_ISOLATED_TEST_MODE, NEXUS_TEST_MODE, or NEXUS_TEST_DB_PATH."
+        )
 
     if cloud_detected:
-
         return "production"
 
-
-
     if clean_env:
-
         if clean_env in ("production", "staging", "development", "test"):
-
             return clean_env
-
         raise ValueError(f"Ambiguous or unknown NEXUS_ENV '{clean_env}': Must be 'production', 'staging', 'development', or 'test'.")
 
-
-
-    # Local fallback hierarchy
-
-    if os.environ.get("NEXUS_ISOLATED_TEST_MODE") == "true" or os.environ.get("NEXUS_TEST_DB_PATH"):
-
+    # Local fallback hierarchy (dynamic evaluation; never rely on stale import-time DEBUG)
+    if iso_active or test_mode_active or test_db_path_active:
         return "test"
 
-    if DEBUG or os.environ.get("NEXUS_DEBUG", "").strip().lower() == "true":
-
+    if debug_active:
         return "development"
 
-
-
     # Fail closed to production
-
     return "production"
 
 
+def is_isolated_test_mode() -> bool:
+    """Returns True ONLY when NEXUS_ISOLATED_TEST_MODE='true' and resolved environment is 'test'."""
+    if (os.environ.get("NEXUS_ISOLATED_TEST_MODE") or "").strip().lower() != "true":
+        return False
+    try:
+        return resolve_nexus_env() == "test"
+    except Exception:
+        return False
 
-# Module-level evaluated environment
 
-try:
-
-    NEXUS_ENV: str = resolve_nexus_env()
-
-except Exception:
-
-    NEXUS_ENV = "production"
+# Module-level evaluated environment (fail closed; never swallow isolation errors into 'production')
+NEXUS_ENV: str = resolve_nexus_env()
 
 
 
