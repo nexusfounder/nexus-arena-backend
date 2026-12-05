@@ -21,6 +21,7 @@ import threading
 import sqlite3
 import requests
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from urllib.parse import urlparse
 
 # Exception Classes
 class NexusDatabaseError(sqlite3.OperationalError):
@@ -39,6 +40,65 @@ class NexusDatabaseError(sqlite3.OperationalError):
 class NexusDatabaseUnavailableError(NexusDatabaseError):
     """Raised when the Turso cloud database is unreachable, timing out, or rejecting credentials."""
     pass
+
+
+def validate_remote_turso_url(url: str) -> str:
+    """
+    Validates a remote Turso database URL strictly without silent SQLite fallback.
+    Permits only 'libsql://' or 'https://' URLs with a valid non-empty hostname and
+    no whitespace, embedded credentials, query strings, or local paths.
+    """
+    if not isinstance(url, str) or not url:
+        raise NexusDatabaseUnavailableError(
+            "Remote Turso database URL is missing or empty.",
+            code="INVALID_TURSO_URL",
+        )
+    if url != url.strip() or any(ch.isspace() for ch in url):
+        raise NexusDatabaseUnavailableError(
+            "Remote Turso database URL must not contain whitespace.",
+            code="INVALID_TURSO_URL",
+        )
+
+    lower = url.lower()
+    if lower.startswith("libsql://"):
+        normalized = "https://" + url[len("libsql://"):]
+    elif lower.startswith("https://"):
+        normalized = url
+    else:
+        raise NexusDatabaseUnavailableError(
+            "Remote Turso database URL must use 'libsql://' or 'https://' scheme.",
+            code="INVALID_TURSO_URL",
+        )
+
+    try:
+        parsed = urlparse(normalized)
+        _ = parsed.port
+    except Exception as exc:
+        raise NexusDatabaseUnavailableError(
+            f"Malformed remote Turso database URL: {exc}",
+            code="INVALID_TURSO_URL",
+        ) from exc
+
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        raise NexusDatabaseUnavailableError(
+            "Remote Turso database URL must not embed credentials.",
+            code="INVALID_TURSO_URL",
+        )
+
+    host = (parsed.hostname or "").strip()
+    if not host or "\\" in url or any(ch.isspace() for ch in host):
+        raise NexusDatabaseUnavailableError(
+            "Remote Turso database URL must include a valid hostname.",
+            code="INVALID_TURSO_URL",
+        )
+
+    if parsed.query or parsed.params or parsed.fragment:
+        raise NexusDatabaseUnavailableError(
+            "Remote Turso database URL must not include query parameters or fragments.",
+            code="INVALID_TURSO_URL",
+        )
+
+    return url
 
 
 def _encode_arg(val: Any) -> Dict[str, Any]:
@@ -237,7 +297,13 @@ def close_all_shared_clients():
 
 class NexusConnection:
     """Connection implementation supporting both Turso Hrana v3 HTTP and local SQLite."""
-    def __init__(self, url: str, auth_token: Optional[str] = None, shared_client: bool = True):
+    def __init__(
+        self,
+        url: str,
+        auth_token: Optional[str] = None,
+        shared_client: bool = True,
+        _require_remote: bool = False,
+    ):
         self._raw_url = url
         self._auth_token = auth_token
         self._shared_client = shared_client
@@ -245,11 +311,14 @@ class NexusConnection:
         self._lock = threading.Lock()
         self.row_factory = NexusRow
 
+        if _require_remote:
+            url = validate_remote_turso_url(url)
+
         # Determine transport mode
-        if url.startswith("libsql://") or url.startswith("https://") or url.startswith("http://"):
+        if _require_remote or url.startswith("libsql://") or url.startswith("https://") or url.startswith("http://"):
             self._mode = "remote_http"
             # Normalize to https base URL
-            clean = re.sub(r"^libsql://", "https://", url)
+            clean = re.sub(r"^libsql://", "https://", url, flags=re.IGNORECASE)
             clean = clean.split("?")[0].rstrip("/")
             self._base_url = clean
             self._pipeline_url = f"{self._base_url}/v3/pipeline"
@@ -552,18 +621,30 @@ class NexusConnection:
 
 
 def turso_connect(database: str, auth_token: Optional[str] = None, shared_client: bool = True) -> NexusConnection:
-    """Creates a NexusConnection adapter instance."""
-    return NexusConnection(database, auth_token=auth_token, shared_client=shared_client)
+    """Creates a fail-closed remote NexusConnection adapter instance (never falls back to SQLite)."""
+    clean_url = validate_remote_turso_url(database)
+    return NexusConnection(clean_url, auth_token=auth_token, shared_client=shared_client, _require_remote=True)
 
 
 _FORBIDDEN_RO_SQL_KEYWORDS = frozenset({
     "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "ALTER", "DROP",
     "ATTACH", "DETACH", "VACUUM", "REINDEX", "ANALYZE", "BEGIN", "COMMIT",
     "ROLLBACK", "SAVEPOINT", "RELEASE", "INTO", "WITH", "TRIGGER", "INDEX",
-    "VIEW", "EXPLAIN",
+    "VIEW", "EXPLAIN", "RETURNING",
 })
 
 _APPROVED_RO_SCALAR_FUNCTIONS = frozenset({"COUNT", "TABLE_INFO"})
+
+_APPROVED_RO_APP_FUNCTIONS = frozenset({
+    "COUNT", "SUM", "COALESCE", "LOWER", "UPPER", "ROUND", "ABS",
+    "MIN", "MAX", "LENGTH", "IFNULL", "NULLIF", "DATE", "STRFTIME",
+    "DATETIME", "TRIM", "LTRIM", "RTRIM", "SUBSTR", "INSTR",
+})
+
+_SQL_SYNTAX_PAREN_KEYWORDS = frozenset({
+    "SELECT", "FROM", "JOIN", "WHERE", "ON", "AND", "OR", "NOT", "IN", "EXISTS",
+    "CAST", "CASE", "WHEN", "THEN", "ELSE", "AS", "HAVING", "OVER", "FILTER",
+})
 
 
 def _tokenize_readonly_sql(sql: str) -> List[Tuple[str, str]]:
@@ -698,36 +779,63 @@ def _tokenize_readonly_sql(sql: str) -> List[Tuple[str, str]]:
     return tokens
 
 
-def _validate_approved_readonly_sql(sql: str) -> None:
+def _validate_approved_readonly_sql(sql: str, *, strict_probe: bool = True) -> None:
     """
-    Client-side defense-in-depth SQL validator for read-only readiness and health probes.
-    Permits only single-statement SELECT and PRAGMA TABLE_INFO(<ident>) operations without
-    CTEs, writes, dangerous PRAGMAs, or unapproved SQL function calls.
+    Client-side defense-in-depth SQL validator for read-only connections.
+    Lexical validation is NOT the primary security boundary; remote Turso
+    TURSO_READONLY_AUTH_TOKEN and SQLite ?mode=ro + PRAGMA query_only=ON enforce read-only execution.
+
+    - strict_probe=True (default): permits only single-statement SELECT or
+      PRAGMA TABLE_INFO(<ident>) with COUNT/TABLE_INFO functions.
+    - strict_probe=False: permits single-statement curated application SELECT queries
+      using approved syntax constructs and deterministic read-only scalar functions.
     """
     tokens = _tokenize_readonly_sql(sql)
     if not tokens:
         raise NexusDatabaseError("Empty SQL statement after comment stripping.", code="READ_ONLY_VIOLATION")
 
     first_type, first_val = tokens[0]
-    if first_type != "WORD" or first_val not in ("SELECT", "PRAGMA"):
+    if strict_probe:
+        if first_type != "WORD" or first_val not in ("SELECT", "PRAGMA"):
+            raise NexusDatabaseError(
+                f"Read-only proxy permits only SELECT or approved PRAGMA TABLE_INFO (got {first_val!r}).",
+                code="READ_ONLY_VIOLATION",
+            )
+    elif first_type != "WORD" or first_val != "SELECT":
         raise NexusDatabaseError(
-            f"Read-only proxy permits only SELECT or approved PRAGMA TABLE_INFO (got {first_val!r}).",
+            f"Application read-only proxy permits only SELECT statements (got {first_val!r}).",
             code="READ_ONLY_VIOLATION",
         )
 
     for idx, (tok_type, tok_val) in enumerate(tokens):
+        next_is_lparen = idx + 1 < len(tokens) and tokens[idx + 1][0] == "LPAREN"
+        if tok_type == "IDENT":
+            if next_is_lparen:
+                raise NexusDatabaseError(
+                    "Quoted identifier invocation is prohibited in read-only mode.",
+                    code="READ_ONLY_VIOLATION",
+                )
+            continue
+
         if tok_type == "WORD":
-            if tok_val in _FORBIDDEN_RO_SQL_KEYWORDS:
+            if tok_val in _FORBIDDEN_RO_SQL_KEYWORDS or (not strict_probe and tok_val == "PRAGMA"):
                 raise NexusDatabaseError(
                     f"Forbidden SQL keyword in read-only mode: {tok_val}",
                     code="READ_ONLY_VIOLATION",
                 )
-            if idx + 1 < len(tokens) and tokens[idx + 1][0] == "LPAREN":
-                if tok_val not in _APPROVED_RO_SCALAR_FUNCTIONS:
-                    raise NexusDatabaseError(
-                        f"Unapproved SQL function call in read-only mode: {tok_val}(...)",
-                        code="READ_ONLY_VIOLATION",
-                    )
+            if next_is_lparen:
+                if strict_probe:
+                    if tok_val not in _APPROVED_RO_SCALAR_FUNCTIONS:
+                        raise NexusDatabaseError(
+                            f"Unapproved SQL function call in read-only mode: {tok_val}(...)",
+                            code="READ_ONLY_VIOLATION",
+                        )
+                else:
+                    if tok_val not in _SQL_SYNTAX_PAREN_KEYWORDS and tok_val not in _APPROVED_RO_APP_FUNCTIONS:
+                        raise NexusDatabaseError(
+                            f"Unapproved SQL function call in read-only mode: {tok_val}(...)",
+                            code="READ_ONLY_VIOLATION",
+                        )
 
     if first_val == "PRAGMA":
         # Allow strictly PRAGMA TABLE_INFO(<single_identifier>)
@@ -745,7 +853,7 @@ def _validate_approved_readonly_sql(sql: str) -> None:
             )
 
 
-def make_readonly_cursor(raw_cursor: Any) -> Any:
+def make_readonly_cursor(raw_cursor: Any, *, strict_probe: bool = True) -> Any:
     """Wraps a cursor inside a closure-captured read-only proxy with zero raw attribute exposure."""
     class _ReadOnlyCursorProxy:
         __slots__ = ()
@@ -759,7 +867,7 @@ def make_readonly_cursor(raw_cursor: Any) -> Any:
             return raw_cursor.rowcount
 
         def execute(self, sql: str, parameters: Optional[Sequence[Any]] = None):
-            _validate_approved_readonly_sql(sql)
+            _validate_approved_readonly_sql(sql, strict_probe=strict_probe)
             if parameters is not None:
                 raw_cursor.execute(sql, parameters)
             else:
@@ -799,7 +907,7 @@ def make_readonly_cursor(raw_cursor: Any) -> Any:
     return _ReadOnlyCursorProxy()
 
 
-def make_readonly_connection(raw_conn: Any) -> Any:
+def make_readonly_connection(raw_conn: Any, *, strict_probe: bool = True) -> Any:
     """Wraps a connection inside a closure-captured read-only proxy with zero raw attribute exposure."""
     class _ReadOnlyConnectionProxy:
         __slots__ = ()
@@ -813,11 +921,10 @@ def make_readonly_connection(raw_conn: Any) -> Any:
             return getattr(raw_conn, "row_factory", None)
 
         def cursor(self):
-            return make_readonly_cursor(raw_conn.cursor())
+            return make_readonly_cursor(raw_conn.cursor(), strict_probe=strict_probe)
 
         def execute(self, sql: str, parameters: Optional[Sequence[Any]] = None):
-            _validate_approved_readonly_sql(sql)
-            cur = make_readonly_cursor(raw_conn.cursor())
+            cur = make_readonly_cursor(raw_conn.cursor(), strict_probe=strict_probe)
             return cur.execute(sql, parameters)
 
         def executemany(self, *args, **kwargs):

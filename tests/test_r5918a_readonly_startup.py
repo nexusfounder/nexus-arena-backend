@@ -575,3 +575,293 @@ def test_clean_production_startup_uses_remote_ro_connection(tmp_path):
         for url, tok in calls:
             assert url == "libsql://nexus-arena-production-org.turso.io"
             assert tok == "tok_prod_ro_only_999"
+
+
+def test_r5932n_turso_url_validation_and_zero_sqlite_fallback(tmp_path):
+    import app.turso_adapter as ta
+
+    bad_urls = [
+        "",
+        None,
+        "   ",
+        " libsql://host.turso.io",
+        "libsql://host.turso.io ",
+        "libsql://bad host.turso.io",
+        "./local.db",
+        "data/nexus_arena.db",
+        "file:data/nexus_arena.db",
+        "file:///tmp/a.db",
+        ":memory:",
+        "http://nexus-arena.turso.io",
+        "sqlite:///tmp/test.db",
+        "libsql://",
+        "https://",
+        "https:///path",
+        "libsql://user:pass@nexus-arena.turso.io",
+        "https://token@nexus-arena.turso.io",
+        "libsql://nexus-arena.turso.io?authToken=abc",
+        "https://nexus-arena.turso.io#frag",
+        "https://nexus-arena.turso.io:badport",
+        r"libsql://bad\host.turso.io",
+    ]
+    for bad_u in bad_urls:
+        with pytest.raises(NexusDatabaseUnavailableError) as err:
+            ta.validate_remote_turso_url(bad_u)
+        assert err.value.code == "INVALID_TURSO_URL"
+
+    for good_u in (
+        "libsql://nexus-arena-production-org.turso.io",
+        "https://nexus-arena-production-org.turso.io",
+        "https://db.turso.io:443",
+    ):
+        assert ta.validate_remote_turso_url(good_u) == good_u
+
+    with mock.patch("sqlite3.connect", side_effect=AssertionError("sqlite3.connect must never run on invalid turso_connect")):
+        for bad_u in bad_urls:
+            with pytest.raises(NexusDatabaseUnavailableError) as err:
+                ta.turso_connect(bad_u, auth_token="tok")
+            assert err.value.code == "INVALID_TURSO_URL"
+
+    for env_name in ("production", "staging"):
+        for bad_u in ("./data/nexus_arena.db", "file:local.db", "http://bad.turso.io", "https://user:pw@bad.turso.io"):
+            with _clean_env_patch(
+                NEXUS_ENV=env_name,
+                TURSO_DATABASE_URL=bad_u,
+                TURSO_AUTH_TOKEN="rw_tok",
+                TURSO_READONLY_AUTH_TOKEN="ro_tok",
+            ), mock.patch.object(ta, "turso_connect", side_effect=AssertionError("must reject URL before turso_connect")), \
+                 mock.patch("sqlite3.connect", side_effect=AssertionError("no SQLite fallback")):
+                for gateway in (
+                    database.get_db_connection,
+                    database.get_readonly_db_connection,
+                    database.get_readonly_app_db_connection,
+                ):
+                    with pytest.raises(NexusDatabaseUnavailableError) as err:
+                        gateway()
+                    assert err.value.code == "INVALID_TURSO_URL"
+
+    with mock.patch.object(ta, "get_shared_session", side_effect=RuntimeError("remote init error")), \
+         mock.patch("sqlite3.connect", side_effect=AssertionError("no SQLite fallback on remote failure")):
+        with pytest.raises(RuntimeError, match="remote init error"):
+            ta.turso_connect("libsql://nexus-arena-production-org.turso.io", auth_token="tok")
+
+    # Direct NexusConnection(local_path) remains preserved for isolated test mocks
+    mock_db = (tmp_path / "direct_mock.db").resolve()
+    nc = ta.NexusConnection(str(mock_db), shared_client=False)
+    try:
+        nc.execute("CREATE TABLE probe_t (id INT, label TEXT)")
+        nc.execute("INSERT INTO probe_t VALUES (1, 'Ok')")
+        nc.commit()
+        assert nc.execute("SELECT label FROM probe_t WHERE id = 1").fetchone()[0] == "Ok"
+    finally:
+        nc.close()
+
+
+def test_r5932n_readonly_app_proxy_sql_hardening_and_token_isolation(tmp_path):
+    import app.turso_adapter as ta
+
+    db_path = (tmp_path / "ro_sql_hardening.db").resolve()
+    raw = sqlite3.connect(str(db_path))
+    try:
+        raw.execute("CREATE TABLE items (id INT PRIMARY KEY, label TEXT)")
+        raw.execute("INSERT INTO items VALUES (1, 'Alpha')")
+        raw.commit()
+    finally:
+        raw.close()
+
+    with _clean_env_patch(NEXUS_ENV="test", NEXUS_ISOLATED_TEST_MODE="true", NEXUS_TEST_DB_PATH=str(db_path)):
+        ro_strict = database.get_readonly_db_connection()
+        try:
+            assert ro_strict.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 1
+            assert len(ro_strict.execute('PRAGMA table_info("items")').fetchall()) == 2
+            with pytest.raises(NexusDatabaseError):
+                ro_strict.execute("SELECT LOWER(label) FROM items")
+            with pytest.raises(NexusDatabaseError):
+                ro_strict.execute("SELECT id FROM items WHERE id IN (1, 2)")
+        finally:
+            ro_strict.close()
+
+        ro_app = database.get_readonly_app_db_connection()
+        try:
+            row = ro_app.execute(
+                'SELECT LOWER("label"), COALESCE(SUM("id"), 0), CAST(COUNT(*) AS INTEGER) FROM "items" WHERE "id" IN (1, 2)'
+            ).fetchone()
+            assert row[0] == "alpha" and row[1] == 1 and row[2] == 1
+            assert ro_app.execute('SELECT CASE WHEN EXISTS (SELECT 1 FROM "items") THEN 1 ELSE 0 END').fetchone()[0] == 1
+            assert ro_app.execute('SELECT "a""b" FROM (SELECT \'x\' AS "a""b")').fetchone()[0] == "x"
+
+            for bad_sql in (
+                "WITH cte AS (SELECT 1) SELECT * FROM cte",
+                "INSERT INTO items VALUES (2, 'bad')",
+                "UPDATE items SET label = 'bad'",
+                "DELETE FROM items",
+                "DROP TABLE items",
+                "CREATE TABLE evil (id INT)",
+                "PRAGMA query_only = OFF",
+                "PRAGMA table_info(items)",
+                "EXPLAIN SELECT * FROM items",
+                "SELECT * FROM items; DELETE FROM items",
+                "SELECT * FROM items; SELECT 1",
+                "SELECT load_extension('evil.so')",
+                "SELECT randomblob(10)",
+                "SELECT zeroblob(10)",
+                'SELECT "load_extension"(\'evil\')',
+                "SELECT [load_extension]('evil')",
+                "SELECT `load_extension`('evil')",
+                'SELECT "unterminated FROM items',
+                "ATTACH DATABASE '/tmp/x.db' AS x",
+                "SELECT * FROM (VALUES (1))",
+            ):
+                with pytest.raises(NexusDatabaseError) as err:
+                    ro_app.execute(bad_sql)
+                assert err.value.code == "READ_ONLY_VIOLATION"
+
+            for bad_method in (
+                lambda: ro_app.commit(),
+                lambda: ro_app.executemany("SELECT 1", [()]),
+                lambda: ro_app.executescript("SELECT 1;"),
+                lambda: ro_app.cursor().executemany("SELECT 1", [()]),
+                lambda: ro_app.cursor().executescript("SELECT 1;"),
+            ):
+                with pytest.raises(NexusDatabaseError) as err:
+                    bad_method()
+                assert err.value.code == "READ_ONLY_VIOLATION"
+        finally:
+            ro_app.close()
+
+    # Production RO connections strictly use TURSO_READONLY_AUTH_TOKEN and never TURSO_AUTH_TOKEN
+    seen_tokens = []
+    with _clean_env_patch(
+        NEXUS_ENV="production",
+        TURSO_DATABASE_URL="libsql://nexus-arena-production-org.turso.io",
+        TURSO_AUTH_TOKEN="RW_TOKEN_MUST_NOT_BE_USED",
+        TURSO_READONLY_AUTH_TOKEN="RO_TOKEN_ONLY",
+    ), mock.patch.object(
+        database, "turso_connect", side_effect=lambda u, auth_token=None, **kw: (seen_tokens.append(auth_token) or mock.MagicMock())
+    ):
+        database.get_readonly_db_connection()
+        database.get_readonly_app_db_connection()
+        assert seen_tokens == ["RO_TOKEN_ONLY", "RO_TOKEN_ONLY"]
+
+    with _clean_env_patch(
+        NEXUS_ENV="production",
+        TURSO_DATABASE_URL="libsql://nexus-arena-production-org.turso.io",
+        TURSO_AUTH_TOKEN="RW_TOKEN_MUST_NOT_BE_USED",
+    ):
+        for gateway in (database.get_readonly_db_connection, database.get_readonly_app_db_connection):
+            with pytest.raises(NexusDatabaseUnavailableError) as err:
+                gateway()
+            assert err.value.code == "MISSING_TURSO_RO_TOKEN"
+
+
+def test_r5932n_get_routes_and_auth_deps_run_readonly_with_zero_writes(tmp_path):
+    db_path = _make_isolated_initialized_db(tmp_path, "r5932n_ro_routes.db")
+    anchor_key = "a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccddeeff"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        # Update anchor HMAC with valid key so require_canonical_master_admin passes
+        sa_row = conn.execute("SELECT id, username, email, role, created_at FROM users WHERE id = 'r5918a_sa'").fetchone()
+        payload = database.serialize_anchor_payload(1, sa_row[0], sa_row[1], sa_row[2], sa_row[3], sa_row[4], "v1", now_iso)
+        hmac_hex = database.compute_anchor_hmac(payload, database.validate_governance_key(anchor_key))
+        conn.execute("DROP TRIGGER IF EXISTS trg_canonical_anchor_no_update;")
+        conn.execute("UPDATE canonical_governance_anchor SET bootstrapped_at = ?, anchor_hmac = ? WHERE id = 1;", (now_iso, hmac_hex))
+        conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS trg_canonical_anchor_no_update
+            BEFORE UPDATE ON canonical_governance_anchor
+            BEGIN
+                SELECT RAISE(ABORT, 'IMMUTABILITY VIOLATION: canonical_governance_anchor is write-once immutable');
+            END;
+        """)
+        conn.execute(
+            """
+            INSERT INTO users (id, username, email, password_hash, role, status, nexus_coins, token_version, created_at, updated_at)
+            VALUES ('r5932n_player', 'r5932n_player', 'r5932n_player@test.local', ?, 'PLAYER', 'ACTIVE', 100, 1, ?, ?)
+            """,
+            (hash_password("StrongPlayerPass!2026#"), now_iso, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO tournaments (id, title, game_id, game_title, organizer_id, entry_fee_cents, prize_pool_cents, max_participants, status, format, rules, start_time, views_count, created_at)
+            VALUES ('r5932n_cup', 'R5932N RO Cup', 'valorant', 'Valorant', 'r5918a_sa', 0, 0, 8, 'ACTIVE', 'SINGLE_ELIMINATION', 'Rules', ?, 7, ?)
+            """,
+            (now_iso, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO tournament_participants (id, tournament_id, user_id, checked_in, status, registered_at)
+            VALUES ('r5932n_tp1', 'r5932n_cup', 'r5932n_player', 1, 'ACTIVE', ?)
+            """,
+            (now_iso,),
+        )
+        conn.execute(
+            "UPDATE tournaments SET room_id = 'ROOM99', room_password = 'PASS99' WHERE id = 'r5932n_cup'"
+        )
+        conn.execute("DELETE FROM accounts WHERE user_id IN ('r5918a_sa', 'r5932n_player')")
+        conn.commit()
+        pre_accounts = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+    finally:
+        conn.close()
+
+    sa_headers = {"Authorization": f"Bearer {create_jwt_token({'sub': 'r5918a_sa', 'username': 'r5918a_sa', 'role': 'SUPERADMIN', 'token_version': 1})}"}
+    player_headers = {"Authorization": f"Bearer {create_jwt_token({'sub': 'r5932n_player', 'username': 'r5932n_player', 'role': 'PLAYER', 'token_version': 1})}"}
+
+    client = TestClient(main_mod.app)
+    with _clean_env_patch(
+        NEXUS_ENV="test",
+        NEXUS_ISOLATED_TEST_MODE="true",
+        NEXUS_TEST_DB_PATH=str(db_path),
+        NEXUS_GOVERNANCE_ANCHOR_KEY=anchor_key,
+    ), mock.patch.object(config, "DB_PATH", db_path), \
+         mock.patch.object(database, "DB_PATH", db_path), \
+         mock.patch("app.database.get_db_connection", side_effect=AssertionError("RW get_db_connection forbidden for GET/auth RO")), \
+         mock.patch("app.main.get_db_connection", side_effect=AssertionError("RW get_db_connection forbidden in main GET/auth RO")):
+        get_checks = [
+            ("/", {}),
+            ("/api/health", {}),
+            ("/api/games", {}),
+            ("/api/ticker", {}),
+            ("/api/sections", {}),
+            ("/api/leaderboard", {}),
+            ("/api/videos", {}),
+            ("/api/tournaments", {}),
+            ("/api/tournaments/r5932n_cup", {}),
+            ("/api/trends/player", {}),
+            ("/api/auth/me", player_headers),
+            ("/api/wallet/transactions", player_headers),
+            ("/api/quests", player_headers),
+            ("/api/tickets", player_headers),
+            ("/api/tournaments/r5932n_cup/joined-players", player_headers),
+            ("/api/tournaments/r5932n_cup/credentials", player_headers),
+            ("/api/admin/trends", sa_headers),
+            ("/api/admin/matches/disputed", sa_headers),
+            ("/api/admin/monitoring/pulse", sa_headers),
+            ("/api/admin/tickets", sa_headers),
+            ("/api/admin/delegations", sa_headers),
+            ("/api/admin/roles", sa_headers),
+            ("/api/admin/users", sa_headers),
+            ("/api/admin/users/growth", sa_headers),
+            ("/api/admin/security/bindings", sa_headers),
+            ("/api/admin/reconcile", sa_headers),
+            ("/api/governance/requests", sa_headers),
+            ("/api/governance/reviewers", sa_headers),
+            ("/api/admin/feedback/list", sa_headers),
+            ("/api/admin/ticker", sa_headers),
+        ]
+        for path, hdrs in get_checks:
+            res = client.get(path, headers=hdrs)
+            assert res.status_code == 200, f"GET {path} failed ({res.status_code}): {res.text}"
+            if path == "/api/tournaments/r5932n_cup":
+                assert res.json()["views_count"] == 7
+            if path == "/api/auth/me":
+                assert res.json()["wallet"]["balance"] == 0.0
+            if path == "/api/wallet/transactions":
+                assert res.json() == []
+
+    check_conn = sqlite3.connect(str(db_path))
+    try:
+        assert check_conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == pre_accounts
+        assert check_conn.execute("SELECT views_count FROM tournaments WHERE id = 'r5932n_cup'").fetchone()[0] == 7
+    finally:
+        check_conn.close()

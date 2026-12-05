@@ -7,12 +7,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("reconciliation")
 
 def get_db_connection():
-    from .database import get_db_connection as get_conn
-    return get_conn()
+    from .database import get_readonly_app_db_connection as get_ro_conn
+    return get_ro_conn()
+
 
 def perform_reconciliation() -> Dict[str, Any]:
     """
-    Performs a full double-entry accounting reconciliation audit.
+    Performs a full double-entry accounting reconciliation audit strictly read-only.
     1. Validates that the sum of all DEBITS equals the sum of all CREDITS across the entire ledger.
     2. Checks if any user account has dropped below zero.
     3. Verifies system accounts integrity.

@@ -2,7 +2,7 @@ import uuid
 import sqlite3
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
-from .database import get_db_connection
+from .database import get_db_connection, get_readonly_app_db_connection
 from .config import PLATFORM_ESCROW_ACCOUNT_ID, PLATFORM_REVENUE_ACCOUNT_ID
 
 class LedgerError(Exception):
@@ -52,14 +52,34 @@ def get_or_create_user_account(user_id: str, conn: Optional[sqlite3.Connection] 
         if close_conn:
             conn.close()
 
-def get_account_balance_cents(account_id: str, conn: Optional[sqlite3.Connection] = None) -> int:
+def get_user_account_id_readonly(user_id: str, conn: Optional[sqlite3.Connection] = None) -> Optional[str]:
+    """Returns existing ledger account ID for user without creating rows or writing to DB."""
+    close_conn = False
+    if conn is None:
+        conn = get_readonly_app_db_connection()
+        close_conn = True
+
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM accounts WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
+        return row["id"] if row else None
+    finally:
+        if close_conn:
+            conn.close()
+
+
+def get_account_balance_cents(account_id: Optional[str], conn: Optional[sqlite3.Connection] = None) -> int:
     """
     Computes exact real-time balance by aggregating immutable ledger credits and debits.
     Balance = Sum(Credits) - Sum(Debits)
     """
+    if not account_id:
+        return 0
+
     close_conn = False
     if conn is None:
-        conn = get_db_connection()
+        conn = get_readonly_app_db_connection()
         close_conn = True
 
     try:
@@ -209,10 +229,12 @@ def record_transaction(
             conn.close()
 
 def get_user_transaction_history(user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
-    """Retrieves chronological financial ledger entries for a user."""
-    conn = get_db_connection()
+    """Retrieves chronological financial ledger entries for a user strictly read-only."""
+    conn = get_readonly_app_db_connection()
     try:
-        account_id = get_or_create_user_account(user_id, conn)
+        account_id = get_user_account_id_readonly(user_id, conn)
+        if not account_id:
+            return []
         cursor = conn.cursor()
         cursor.execute("""
         SELECT id, transaction_id, idempotency_key, debit_account_id, credit_account_id,

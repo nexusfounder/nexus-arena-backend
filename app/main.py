@@ -29,7 +29,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .cloud_sync import RESERVED_USERNAMES
 from .config import BASE_DIR, SECRET_KEY, PLATFORM_ESCROW_ACCOUNT_ID, PLATFORM_REVENUE_ACCOUNT_ID, SUPPORTED_GAMES, DEBUG, ADMIN_CREDENTIALS_BACKUP_PATH, FINANCIAL_LOCKED_DETAIL
 from .database import (
-    get_db_connection, init_db,
+    get_db_connection, get_readonly_db_connection, get_readonly_app_db_connection, init_db,
     validate_governance_key, serialize_anchor_payload, verify_anchor_hmac
 )
 from .security import (
@@ -57,7 +57,7 @@ from .coin_ledger import (
     CoinLedgerError
 )
 from .ledger import (
-    get_or_create_user_account, get_account_balance_cents, record_transaction,
+    get_or_create_user_account, get_user_account_id_readonly, get_account_balance_cents, record_transaction,
     get_user_transaction_history, InsufficientFundsError, MonetaryOperationsLockedError
 )
 from .tournament_engine import (
@@ -357,7 +357,7 @@ def get_current_user(request: Request) -> Dict[str, Any]:
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid or expired session token.")
 
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE id = ?", (payload["sub"],))
@@ -413,7 +413,7 @@ def require_admin_or_coadmin(user: Dict[str, Any] = Depends(get_current_user)) -
         return user
 
     # Also check if custom role allows admin
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT can_access_admin FROM custom_roles WHERE UPPER(role_key) = ?", (role,))
@@ -478,7 +478,7 @@ def require_canonical_master_admin(
     conn = db_conn
     if conn is None:
         try:
-            conn = get_db_connection()
+            conn = get_readonly_app_db_connection()
             owns_conn = True
         except Exception:
             raise HTTPException(
@@ -611,7 +611,7 @@ def require_dispute_authority(user: Dict[str, Any] = Depends(get_current_user)) 
     if role in ("ADMIN", "CO_ADMIN", "SUPERADMIN", "REFEREE"):
         return user
 
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT can_access_admin, can_arbitrate FROM custom_roles WHERE UPPER(role_key) = ?", (role,))
@@ -2455,9 +2455,9 @@ async def login_user(req: UserLoginRequest, request: Request, response: Response
 
 @app.get("/api/auth/me")
 def get_user_profile(user: Dict[str, Any] = Depends(get_current_user)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
-        account_id = get_or_create_user_account(user["id"], conn)
+        account_id = get_user_account_id_readonly(user["id"], conn)
         balance_cents = get_account_balance_cents(account_id, conn)
 
         # Calculate security health score (0 to 100%)
@@ -3700,7 +3700,7 @@ def reset_password(req: ResetPasswordRequest):
 
 @app.get("/api/tournaments")
 def list_tournaments(status_filter: Optional[str] = None):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         query = """
@@ -3818,7 +3818,7 @@ async def create_tournament(req: TournamentCreateRequest, user: Dict[str, Any] =
 
 @app.get("/api/tournaments/{tournament_id}")
 def get_tournament_details(tournament_id: str):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -3865,11 +3865,7 @@ def get_tournament_details(tournament_id: str):
         matches = [dict(m) for m in cursor.fetchall()]
         t_dict["matches"] = matches
 
-        # Increment view count
-        cursor.execute("UPDATE tournaments SET views_count = COALESCE(views_count, 0) + 1 WHERE id = ?", (tournament_id,))
-        conn.commit()
-
-        v_count = (t_dict.get("views_count") or 0) + 1
+        v_count = t_dict.get("views_count") or 0
         t_dict["views_count"] = v_count
         i_count = t_dict.get("interests_count") or 0
         t_dict["hype"] = calculate_tournament_hype(t_dict, len(participants), i_count, v_count)
@@ -4200,7 +4196,7 @@ async def admin_resolve_match_dispute(
 
 @app.get("/api/admin/matches/disputed")
 async def list_disputed_matches(user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -4226,7 +4222,7 @@ async def list_disputed_matches(user: Dict[str, Any] = Depends(require_admin_or_
 
 @app.get("/api/leaderboard")
 def get_leaderboard(limit: int = 50):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -4251,7 +4247,7 @@ def get_leaderboard(limit: int = 50):
 
 @app.get("/api/videos")
 def get_videos(is_short: bool = True):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -4532,6 +4528,7 @@ def withdraw_funds(req: WithdrawRequest, user: Dict[str, Any] = Depends(get_curr
 
 @app.get("/api/wallet/stripe/profile")
 def get_stripe_customer_profile(user: Dict[str, Any] = Depends(get_current_user)):
+    check_financial_transactions_active()
     """
     Part 1 & 2: Fetches or provisions Table 3: financial_profiles.
     Logs references for money transactions without storing any raw financial accounts.
@@ -5101,7 +5098,7 @@ def calculate_authoritative_progress(
 
 @app.get("/api/quests")
 def get_daily_quests(user: Dict[str, Any] = Depends(get_current_user)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM quests ORDER BY coin_reward ASC")
@@ -5528,7 +5525,7 @@ async def redeem_coins(req: CoinRedeemRequest, user: Dict[str, Any] = Depends(ge
 
 @app.get("/api/games")
 def get_all_games(active_only: bool = True):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         if active_only:
@@ -5671,7 +5668,7 @@ def express_tournament_interest(tournament_id: str, user: Dict[str, Any] = Depen
 @app.get("/api/tournaments/{tournament_id}/joined-players")
 def get_joined_players_roster(tournament_id: str, user: Dict[str, Any] = Depends(get_current_user)):
     """Roster of joined players with contact info, seed #, and Elo MMR."""
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -5773,7 +5770,7 @@ def update_seeding_route(tournament_id: str, req: SeedingUpdateRequest, user: Di
 
 @app.get("/api/admin/monitoring/pulse")
 def get_monitoring_pulse(user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT COUNT(*) as count FROM tournaments WHERE status = 'REGISTRATION' OR status = 'IN_PROGRESS'")
@@ -5844,7 +5841,7 @@ def create_support_ticket(req: TicketCreateRequest, user: Dict[str, Any] = Depen
 
 @app.get("/api/tickets")
 def list_user_tickets(user: Dict[str, Any] = Depends(get_current_user)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -5860,7 +5857,7 @@ def list_user_tickets(user: Dict[str, Any] = Depends(get_current_user)):
 
 @app.get("/api/admin/tickets")
 def list_admin_tickets(status_filter: Optional[str] = None, user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         query = """
@@ -5994,7 +5991,7 @@ def resolve_ticket_admin(ticket_id: str, req: TicketResolveRequest, user: Dict[s
 
 @app.get("/api/sections")
 def get_public_sections():
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM admin_section_delegations ORDER BY section_number ASC")
@@ -6005,7 +6002,7 @@ def get_public_sections():
 
 @app.get("/api/admin/delegations")
 def get_admin_delegations(admin_user: dict = Depends(require_admin_or_coadmin)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM admin_section_delegations ORDER BY section_number ASC")
@@ -6168,7 +6165,7 @@ BUILTIN_ROLES = [
 
 @app.get("/api/admin/roles")
 def get_all_roles(user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM custom_roles ORDER BY created_at ASC")
@@ -6381,7 +6378,7 @@ def delete_custom_role(
 
 @app.get("/api/admin/users")
 def get_all_users_for_admin(admin_user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -6401,7 +6398,7 @@ def get_all_users_for_admin(admin_user: Dict[str, Any] = Depends(require_admin_o
         for row in raw_users:
             u = dict(row)
             try:
-                acc_id = get_or_create_user_account(u["id"], conn)
+                acc_id = get_user_account_id_readonly(u["id"], conn)
                 bal_cents = get_account_balance_cents(acc_id, conn)
                 u["wallet_balance"] = round(bal_cents / 100.0, 2)
             except Exception:
@@ -6415,7 +6412,7 @@ def get_all_users_for_admin(admin_user: Dict[str, Any] = Depends(require_admin_o
 
 @app.get("/api/admin/users/growth")
 def get_users_growth_analytics(admin_user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -6908,7 +6905,7 @@ DEFAULT_MASTER_RECOVERY_CODES: List[str] = []
 
 @app.get("/api/admin/security/bindings")
 def get_admin_security_bindings(admin_user: Dict[str, Any] = Depends(require_canonical_master_admin_dep)):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE id = ?", (admin_user["id"],))
@@ -7426,7 +7423,7 @@ def list_sensitive_action_requests(
     user: Dict[str, Any] = Depends(require_admin_or_coadmin)
 ):
     """Lists sensitive action requests with optional filtering."""
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         query = "SELECT * FROM sensitive_action_requests WHERE 1=1"
@@ -7455,7 +7452,7 @@ def get_sensitive_action_request(
     user: Dict[str, Any] = Depends(require_admin_or_coadmin)
 ):
     """Retrieves a single sensitive action request by ID."""
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM sensitive_action_requests WHERE id = ?", (request_id,))
@@ -7959,7 +7956,7 @@ def list_governance_reviewers(
     user: Dict[str, Any] = Depends(require_admin_or_coadmin)
 ):
     """Lists all designated governance reviewers."""
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -8133,7 +8130,7 @@ def submit_feedback_route(req: Dict[str, Any], user: Optional[Dict[str, Any]] = 
 @app.get("/api/admin/feedback/list")
 def list_feedback_route(user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
     """Admin view of user feedback and bug submissions."""
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM user_feedback ORDER BY created_at DESC LIMIT 50")
@@ -8154,7 +8151,7 @@ def get_tournament_credentials_route(tournament_id: str, user: Optional[Dict[str
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required to access tournament credentials.")
 
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM tournaments WHERE id = ?", (tournament_id,))
@@ -8231,7 +8228,7 @@ def set_tournament_credentials_route(tournament_id: str, req: Dict[str, Any], us
 
 @app.get("/", response_class=HTMLResponse)
 def index_page(request: Request):
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM games WHERE is_active = 1 ORDER BY created_at ASC")
@@ -8340,7 +8337,7 @@ if __name__ == "__main__":
 @app.get("/api/ticker")
 def get_public_ticker():
     """Returns active live ticker announcements for public marquee display."""
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -8356,7 +8353,7 @@ def get_public_ticker():
 @app.get("/api/admin/ticker")
 def get_admin_ticker(user: Dict[str, Any] = Depends(require_admin_or_coadmin)):
     """Returns all ticker items (active and inactive) for admin management."""
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""

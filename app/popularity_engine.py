@@ -1,7 +1,7 @@
 import math
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
-from .database import get_db_connection
+from .database import get_readonly_app_db_connection
 
 def calculate_tournament_hype(
     tournament: Dict[str, Any],
@@ -115,7 +115,7 @@ def get_player_trends_summary() -> Dict[str, Any]:
     """
     Returns player-facing trending events, hot games, and platform hype pulse.
     """
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
 
@@ -276,7 +276,7 @@ def get_admin_trends_analytics() -> Dict[str, Any]:
     Produces deep market intelligence, demand trends, and operations action matrix
     for Admins and Co-Admins.
     """
-    conn = get_db_connection()
+    conn = get_readonly_app_db_connection()
     try:
         cursor = conn.cursor()
 

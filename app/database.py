@@ -45,6 +45,8 @@ from .turso_adapter import (
 
     turso_connect,
 
+    validate_remote_turso_url,
+
     make_readonly_cursor,
 
     make_readonly_connection,
@@ -144,6 +146,7 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
                 "Silent fallback to local SQLite is strictly prohibited.",
                 code="MISSING_TURSO_URL"
             )
+        validate_remote_turso_url(turso_url)
         if not turso_token:
             raise NexusDatabaseUnavailableError(
                 f"{env.capitalize()} environment detected but TURSO_AUTH_TOKEN is not configured. "
@@ -162,6 +165,7 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
                     "TEST_DATABASE_ENGINE=turso requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.",
                     code="MISSING_TURSO_CONFIG"
                 )
+            validate_remote_turso_url(turso_url)
             return turso_connect(turso_url, auth_token=turso_token)
         else:
             db_file = Path(config.DB_PATH)
@@ -203,13 +207,17 @@ def get_db_connection(db_path: Optional[Union[str, Path]] = None):
     )
 
 
-def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
+def _open_readonly_db_connection(
+    db_path: Optional[Union[str, Path]] = None,
+    *,
+    strict_probe: bool = True,
+):
     """
-    Strictly read-only connection gateway:
-    - Production: requires TURSO_DATABASE_URL + dedicated TURSO_READONLY_AUTH_TOKEN.
+    Shared fail-closed read-only connection gateway:
+    - Production/Staging: requires valid remote TURSO_DATABASE_URL + dedicated TURSO_READONLY_AUTH_TOKEN.
       Never falls back to RW TURSO_AUTH_TOKEN or local SQLite.
-    - Test/Development: opens existing SQLite file with URI ?mode=ro and PRAGMA query_only=ON.
-      Never creates directories, database files, or WAL files.
+    - Test/Development: opens existing SQLite file with URI ?mode=ro and PRAGMA query_only=ON
+      (or remote Turso RO when TEST_DATABASE_ENGINE=turso).
     Wraps the resulting connection in a closure-captured read-only proxy.
     """
     from . import config
@@ -240,7 +248,7 @@ def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
         except Exception:
             raw_conn.close()
             raise
-        return make_readonly_connection(raw_conn)
+        return make_readonly_connection(raw_conn, strict_probe=strict_probe)
 
     if env in ("production", "staging"):
         turso_url = os.environ.get("TURSO_DATABASE_URL", config.TURSO_DATABASE_URL).strip()
@@ -250,12 +258,16 @@ def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
                 f"{env.capitalize()} read-only DB check requires TURSO_DATABASE_URL. Silent fallback to local SQLite is prohibited.",
                 code="MISSING_TURSO_URL",
             )
+        validate_remote_turso_url(turso_url)
         if not ro_token:
             raise NexusDatabaseUnavailableError(
                 f"{env.capitalize()} read-only DB check requires TURSO_READONLY_AUTH_TOKEN. Fallback to RW TURSO_AUTH_TOKEN or SQLite is strictly prohibited.",
                 code="MISSING_TURSO_RO_TOKEN",
             )
-        return make_readonly_connection(turso_connect(turso_url, auth_token=ro_token))
+        return make_readonly_connection(
+            turso_connect(turso_url, auth_token=ro_token),
+            strict_probe=strict_probe,
+        )
 
     elif env == "test":
         engine = os.environ.get("TEST_DATABASE_ENGINE", config.TEST_DATABASE_ENGINE).strip().lower()
@@ -267,7 +279,11 @@ def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
                     "TEST_DATABASE_ENGINE=turso read-only mode requires TURSO_DATABASE_URL and TURSO_READONLY_AUTH_TOKEN.",
                     code="MISSING_TURSO_RO_CONFIG",
                 )
-            return make_readonly_connection(turso_connect(turso_url, auth_token=ro_token))
+            validate_remote_turso_url(turso_url)
+            return make_readonly_connection(
+                turso_connect(turso_url, auth_token=ro_token),
+                strict_probe=strict_probe,
+            )
         target_path = Path(os.environ.get("NEXUS_TEST_DB_PATH") or config.DB_PATH).resolve()
     elif env == "development":
         target_path = Path(config.DB_PATH).resolve()
@@ -289,7 +305,23 @@ def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
     except Exception:
         raw_conn.close()
         raise
-    return make_readonly_connection(raw_conn)
+    return make_readonly_connection(raw_conn, strict_probe=strict_probe)
+
+
+def get_readonly_db_connection(db_path: Optional[Union[str, Path]] = None):
+    """
+    Strictly read-only connection gateway for readiness, health, and anchor probes
+    (enforces strict_probe=True on the read-only proxy).
+    """
+    return _open_readonly_db_connection(db_path=db_path, strict_probe=True)
+
+
+def get_readonly_app_db_connection(db_path: Optional[Union[str, Path]] = None):
+    """
+    Read-only connection gateway for curated application SELECT queries
+    (uses TURSO_READONLY_AUTH_TOKEN / ?mode=ro + PRAGMA query_only=ON and strict_probe=False).
+    """
+    return _open_readonly_db_connection(db_path=db_path, strict_probe=False)
 
 
 def _run_phase2c_milestone1_schema(cursor):
