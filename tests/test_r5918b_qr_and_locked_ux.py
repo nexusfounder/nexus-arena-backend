@@ -610,3 +610,844 @@ def test_12_navigation_guest_mode_login_and_2fa_wiring_intact():
     assert res["hasSwitchTab"] is True
     assert res["hasLoginWithGoogle"] is True
     assert res["hasEnterGuestMode"] is True
+
+
+def test_13_custom_domain_and_firebase_api_and_ws_routing():
+    routed_hosts = [
+        ("nexusgamingarena.online", "PRODUCTION"),
+        ("www.nexusgamingarena.online", "PRODUCTION"),
+        ("nexus-gaming-arena-28be9.web.app", "FIREBASE_PROD"),
+        ("nexus-gaming-arena-28be9.firebaseapp.com", "FIREBASE_PROD"),
+    ]
+    for hostname, expected_env in routed_hosts:
+        res = _run_node_harness(
+            """
+            const wsUrls = [];
+            WebSocket = class MockWS {
+                constructor(u) { wsUrls.push(u); }
+                close() {}
+            };
+            setFetch(async (url, opts) => new Response(JSON.stringify({ status: 'ok', tournaments: [] }), { status: 200 }));
+            const resp = await window.fetch('/api/tournaments');
+            initWebSocket();
+            __emitResult({
+                env: classifyHost(location.hostname),
+                shouldRoute: shouldRouteApiToProdBackend(location.hostname, classifyHost(location.hostname)),
+                status: resp.status,
+                fetchLog,
+                wsUrls,
+            });
+            """,
+            hostname=hostname,
+        )
+        assert res["env"] == expected_env
+        assert res["shouldRoute"] is True
+        assert res["status"] == 200
+        assert [c["url"] for c in res["fetchLog"]] == [
+            "https://nexus-arena-backend.onrender.com/api/tournaments"
+        ]
+        assert res["wsUrls"] == ["wss://nexus-arena-backend.onrender.com/ws/live"]
+
+    native_hosts = [
+        ("nexus-arena-backend.onrender.com", "PRODUCTION", "wss://nexus-arena-backend.onrender.com/ws/live"),
+        ("localhost", "LOCAL_DEV", "wss://localhost/ws/live"),
+    ]
+    for hostname, expected_env, expected_ws in native_hosts:
+        res = _run_node_harness(
+            """
+            location.protocol = 'https:';
+            location.host = location.hostname;
+            const wsUrls = [];
+            WebSocket = class MockWS {
+                constructor(u) { wsUrls.push(u); }
+                close() {}
+            };
+            setFetch(async (url, opts) => new Response(JSON.stringify({ status: 'ok', tournaments: [] }), { status: 200 }));
+            const resp = await window.fetch('/api/tournaments');
+            initWebSocket();
+            __emitResult({
+                env: classifyHost(location.hostname),
+                shouldRoute: shouldRouteApiToProdBackend(location.hostname, classifyHost(location.hostname)),
+                status: resp.status,
+                fetchLog,
+                wsUrls,
+            });
+            """,
+            hostname=hostname,
+        )
+        assert res["env"] == expected_env
+        assert res["shouldRoute"] is False
+        assert res["status"] == 200
+        assert [c["url"] for c in res["fetchLog"]] == ["/api/tournaments"]
+        assert res["wsUrls"] == [expected_ws]
+
+
+def test_14_preview_and_unknown_hosts_never_route_to_prod_backend():
+    isolated_hosts = [
+        ("nexus-gaming-arena-28be9--pr1.web.app", "FIREBASE_PREVIEW"),
+        ("evil.example.com", "UNKNOWN_UNTRUSTED"),
+    ]
+    for hostname, expected_env in isolated_hosts:
+        res = _run_node_harness(
+            """
+            const wsUrls = [];
+            WebSocket = class MockWS {
+                constructor(u) { wsUrls.push(u); }
+                close() {}
+            };
+            setFetch(async (url, opts) => {
+                throw new Error('Network call leaked from isolated env: ' + url);
+            });
+            const [rGet, rPost] = await Promise.all([
+                window.fetch('/api/tournaments'),
+                window.fetch('/api/auth/login', { method: 'POST', body: '{}' }),
+            ]);
+            const getRes = { status: rGet.status, body: await rGet.json() };
+            const postRes = { status: rPost.status, body: await rPost.json() };
+            initWebSocket();
+            __emitResult({
+                env: classifyHost(location.hostname),
+                shouldRoute: shouldRouteApiToProdBackend(location.hostname, classifyHost(location.hostname)),
+                getRes,
+                postRes,
+                fetchLog,
+                wsUrls,
+            });
+            """,
+            hostname=hostname,
+        )
+        assert res["env"] == expected_env
+        assert res["shouldRoute"] is False
+        assert res["getRes"]["status"] == 200
+        assert res["postRes"]["status"] == 403
+        assert res["fetchLog"] == []
+        assert res["wsUrls"] == []
+
+
+def test_15_batch1_honest_financial_lock_copy_and_source_parity():
+    tmpl_bytes = (REPO_ROOT / "templates" / "index.html").read_bytes()
+    root_bytes = (REPO_ROOT / "nexus_gaming_arena.html").read_bytes()
+    dist_bytes = (REPO_ROOT / "dist" / "index.html").read_bytes()
+    assert tmpl_bytes == root_bytes == dist_bytes
+
+    js_bytes = (REPO_ROOT / "static" / "js" / "app.js").read_bytes()
+    dist_js_bytes = (REPO_ROOT / "dist" / "static" / "js" / "app.js").read_bytes()
+    assert js_bytes == dist_js_bytes
+
+    html_txt = tmpl_bytes.decode("utf-8")
+    js_txt = js_bytes.decode("utf-8")
+
+    forbidden_html = [
+        "100% ESCROW PROTECTED",
+        "RBI-COMPLIANT ESCROW POOL",
+        "₹50,000 Bal",
+        "Zero-Loss Refund",
+        "Deposit Escrow & Launch Tournament",
+        "+500 COINS ON THE LINE",
+        "1-Click Instant Conversion",
+        "Instant Escrow Refund Policy",
+        "Cash Prize Pool Guaranteed by Automated Escrow",
+    ]
+    for marker in forbidden_html:
+        assert marker not in html_txt, f"Misleading marker still present in HTML: {marker}"
+
+    for synthetic in ("|| 50000", "|| 10000", "|| 5000"):
+        assert synthetic not in html_txt, f"Synthetic boot balance still in HTML: {synthetic}"
+
+    forbidden_js = [
+        "total_escrow_inr",
+        "RBI Escrow Nodal Protected",
+        "Total Escrow Prize Pools",
+        "100% Escrow Protected",
+        "500 COINS",
+    ]
+    for marker in forbidden_js:
+        assert marker not in js_txt, f"Misleading marker still present in JS: {marker}"
+
+    assert "disabled pending regulatory and legal compliance" in html_txt.lower()
+
+
+def test_16_admin_login_error_surfacing_2fa_and_modal_admin_routing():
+    res = _run_node_harness(
+        """
+        const jsonResp = (status, body) => ({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => body,
+        });
+
+        // 1. 502 OTP dispatch unconfigured -> exact detail shown, no false connection toast or attempt counter increment
+        setFetch(async () => jsonResp(502, {
+            detail: 'Two-factor verification dispatch failed: Email delivery service is unconfigured. Please contact support.'
+        }));
+        const r502 = await performUnifiedLogin('r58_otp_admin', 'StrongOtpAdminPass!2026#');
+        const attemptsAfter502 = localStorage.getItem('nexus_attempts_r58_otp_admin');
+
+        // 2. 403 suspended account -> exact detail shown
+        setFetch(async () => jsonResp(403, {
+            detail: 'Your account has been suspended or banned by an administrator.'
+        }));
+        const r403 = await performUnifiedLogin('r58_suspended_admin', 'StrongPass!123');
+        const attemptsAfter403 = localStorage.getItem('nexus_attempts_r58_suspended_admin');
+
+        // 3. 200 without JWT token -> fails closed
+        setFetch(async () => jsonResp(200, {
+            status: 'SUCCESS',
+            user: { id: 'adm_no_tok', username: 'adm_no_tok', role: 'ADMIN' }
+        }));
+        const rNoTok = await performUnifiedLogin('adm_no_tok', 'StrongPass!123');
+        const userAfterNoTok = state.user;
+
+        // 4. 2FA OTP challenge -> resendLogin2FAOTP updates challenge_id cleanly
+        setFetch(async () => jsonResp(200, {
+            status: '2FA_REQUIRED',
+            method: 'OTP',
+            message: 'Two-Factor Authentication: code dispatched.',
+            user_id: 'adm_2fa',
+            identifier: 'adm@test.local',
+            challenge_id: '11111111-1111-4111-8111-111111111111',
+        }));
+        const rChal = await performUnifiedLogin('adm_2fa', 'StrongPass!123');
+        const cidBeforeResend = window._current2FAChallengeId;
+
+        setFetch(async (url, opts) => jsonResp(200, {
+            status: 'SENT',
+            message: 'If this account has two-factor authentication enabled, a fresh verification code has been dispatched.',
+            challenge_id: '22222222-2222-4222-8222-222222222222',
+        }));
+        await resendLogin2FAOTP(ensureEl('btn-resend-login-2fa', 'button'));
+        const cidAfterResend = window._current2FAChallengeId;
+
+        // 5. Real Admin login through handleLogin() keeps Admin on 'admin' tab (not overwritten with 'tournaments')
+        ensureEl('login-username', 'input').value = 'real_admin';
+        ensureEl('login-password', 'input').value = 'StrongAdminPass!123';
+        ensureEl('login-2fa-code', 'input').value = '654321';
+        setFetch(async (url, opts) => {
+            if (url.endsWith('/api/auth/login')) {
+                return jsonResp(200, {
+                    status: 'SUCCESS',
+                    token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1fMSJ9.sig',
+                    user: { id: 'adm_1', username: 'real_admin', email: 'adm@test.local', role: 'ADMIN', two_factor_enabled: true },
+                });
+            }
+            return jsonResp(200, { status: 'HEALTHY', user: { id: 'adm_1', username: 'real_admin', role: 'ADMIN' }, wallet: { balance: 0 } });
+        });
+        const rAdminLogin = await handleLogin({ preventDefault() {} });
+        const tabAfterAdminLogin = currentActiveTab;
+
+        __emitResult({
+            r502,
+            attemptsAfter502,
+            r403,
+            attemptsAfter403,
+            rNoTok,
+            userAfterNoTok,
+            rChal,
+            cidBeforeResend,
+            cidAfterResend,
+            rAdminLogin,
+            tabAfterAdminLogin,
+            cidClearedAfterLogin: window._current2FAChallengeId,
+            toastMsgs: toasts.map(t => t.msg),
+        });
+        """,
+        hostname="localhost",
+    )
+    assert res["r502"] is False
+    assert res["attemptsAfter502"] is None
+    assert any("Email delivery service is unconfigured" in m for m in res["toastMsgs"])
+    assert not any("Authentication service unavailable" in m for m in res["toastMsgs"])
+    assert res["r403"] is False
+    assert res["attemptsAfter403"] is None
+    assert any("suspended or banned" in m for m in res["toastMsgs"])
+    assert res["rNoTok"] is False
+    assert res["userAfterNoTok"] is None
+    assert res["rChal"] is False
+    assert res["cidBeforeResend"] == "11111111-1111-4111-8111-111111111111"
+    assert res["cidAfterResend"] == "22222222-2222-4222-8222-222222222222"
+    assert res["rAdminLogin"] is True
+    assert res["tabAfterAdminLogin"] == "admin"
+    assert res["cidClearedAfterLogin"] is None
+
+
+def test_17_persistent_session_token_never_injected_and_cookie_auth_works(tmp_path):
+    # 1. Verify frontend never sets or injects synthetic "persistent_session_token"
+    res = _run_node_harness(
+        """
+        const seenRequests = [];
+        setFetch(async (url, opts) => {
+            const h = {};
+            if (opts && opts.headers) {
+                if (typeof opts.headers.entries === 'function') {
+                    for (const [k, v] of opts.headers.entries()) h[k.toLowerCase()] = v;
+                } else {
+                    for (const [k, v] of Object.entries(opts.headers)) h[k.toLowerCase()] = v;
+                }
+            }
+            seenRequests.push({ url, headers: h });
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => ({ user: { id: 'adm_1', username: 'cookie_admin', role: 'ADMIN' }, wallet: { balance: 0 } }),
+            };
+        });
+
+        localStorage.setItem('nexus_user', JSON.stringify({ id: 'adm_1', username: 'cookie_admin', role: 'ADMIN' }));
+        localStorage.setItem('nexus_remember_me', 'true');
+        localStorage.removeItem('nexus_token');
+        await initCurrentUser();
+        const tokenWithoutStoredJwt = state.token;
+
+        // Also ensure login/resend skip attaching a stale Bearer header
+        state.token = 'stale.jwt.token';
+        localStorage.setItem('nexus_token', 'stale.jwt.token');
+        await window.fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        await window.fetch('/api/auth/2fa/otp/resend-login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+
+        __emitResult({ tokenWithoutStoredJwt, seenRequests });
+        """,
+        hostname="localhost",
+    )
+    assert res["tokenWithoutStoredJwt"] is None
+    me_reqs = [r for r in res["seenRequests"] if r["url"] == "/api/auth/me"]
+    assert me_reqs, "fetchFreshUserProfile should still verify cookie-authenticated session via /api/auth/me"
+    for r in me_reqs:
+        assert "authorization" not in r["headers"]
+    for r in res["seenRequests"]:
+        if r["url"] in ("/api/auth/login", "/api/auth/2fa/otp/resend-login"):
+            assert "authorization" not in r["headers"]
+
+    # 2. Backend isolated DB test: login + cookie /api/auth/me + admin role vs governance separation
+    db_path = (tmp_path / "r5933_admin_login.db").resolve()
+    with mock.patch.dict(
+        os.environ,
+        {
+            "NEXUS_ISOLATED_TEST_MODE": "true",
+            "NEXUS_TEST_DB_PATH": str(db_path),
+            "NEXUS_GOVERNANCE_ANCHOR_KEY": "",
+        },
+        clear=False,
+    ), mock.patch.object(config, "DB_PATH", db_path), mock.patch.object(database, "DB_PATH", db_path):
+        database.init_db(db_path=db_path, suppress_credential_backup=True)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            INSERT INTO users (id, username, email, password_hash, role, status, two_factor_enabled, two_factor_method, nexus_coins, token_version, created_at)
+            VALUES ('batch2_adm', 'batch2_adm', 'batch2adm@test.local', ?, 'ADMIN', 'ACTIVE', 0, 'OTP', 0, 1, ?)
+            """,
+            (hash_password("StrongBatch2Admin!2026#"), now_iso),
+        )
+        conn.commit()
+        conn.close()
+
+        test_client = TestClient(main_mod.app)
+        login_res = test_client.post(
+            "/api/auth/login",
+            json={"username_or_email": "batch2_adm", "password": "StrongBatch2Admin!2026#"},
+        )
+        assert login_res.status_code == 200
+        body = login_res.json()
+        assert body["status"] == "SUCCESS" and body.get("token")
+        assert "nexus_token" in test_client.cookies
+
+        # Cookie auth works when bogus Bearer header is absent
+        me_cookie = test_client.get("/api/auth/me")
+        assert me_cookie.status_code == 200
+        assert me_cookie.json()["user"]["username"] == "batch2_adm"
+
+        # Bogus persistent_session_token Bearer is strictly rejected 401
+        me_bogus = test_client.get("/api/auth/me", headers={"Authorization": "Bearer persistent_session_token"})
+        assert me_bogus.status_code == 401
+
+        # Operational admin endpoint succeeds (200), while canonical Master Admin endpoint fails closed (403 for bare ADMIN)
+        assert test_client.get("/api/admin/monitoring/pulse").status_code == 200
+        sec_res = test_client.get("/api/admin/security/bindings")
+        assert sec_res.status_code == 403
+
+        # HTTPS / X-Forwarded-Proto=https still enforces Secure attribute on nexus_token cookie
+        https_login = test_client.post(
+            "/api/auth/login",
+            json={"username_or_email": "batch2_adm", "password": "StrongBatch2Admin!2026#"},
+            headers={"X-Forwarded-Proto": "https"},
+        )
+        assert https_login.status_code == 200
+        set_cookie_hdr = https_login.headers.get("set-cookie", "")
+        assert "HttpOnly" in set_cookie_hdr and "SameSite=strict" in set_cookie_hdr and "Secure" in set_cookie_hdr
+
+
+def test_18_admin_tabs_surface_401_403_503_instead_of_masking_failures():
+    res = _run_node_harness(
+        """
+        const jsonResp = (status, body) => ({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => body,
+        });
+
+        state.user = { id: 'adm_bare', username: 'bare_admin', role: 'ADMIN' };
+        state.token = 'jwt_tok';
+        ensureEl('admin-user-role-badge', 'span');
+        ensureEl('admin-btn-security', 'button');
+        ensureEl('admin-btn-roles', 'button');
+        updateAdminNavVisibility();
+        const badgeForAdmin = document.getElementById('admin-user-role-badge').textContent;
+
+        state.user.role = 'SUPERADMIN';
+        updateAdminNavVisibility();
+        const badgeForSuperadmin = document.getElementById('admin-user-role-badge').textContent;
+
+        // 1. 403 on Security Bindings (bare ADMIN) must render error panel, never FAKE 'ACTIVE & SYNCED'
+        setFetch(async () => jsonResp(403, { detail: 'Forbidden: Canonical Master Admin authority required' }));
+        await loadAdminSecurityTab();
+        const sec403Html = document.getElementById('admin-tab-container').innerHTML;
+
+        // 2. 503 on Security Bindings (governance anchor unprovisioned) must render 503 panel
+        setFetch(async () => jsonResp(503, { detail: 'Service Unavailable: Governance anchor unavailable' }));
+        await loadAdminSecurityTab();
+        const sec503Html = document.getElementById('admin-tab-container').innerHTML;
+
+        // 3. 401 on Users Directory must render session expired panel with Sign In Again, never fake localStorage users
+        setFetch(async () => jsonResp(401, { detail: 'Invalid or expired session token.' }));
+        await loadAdminUsersTab();
+        const users401Html = document.getElementById('admin-tab-container').innerHTML;
+
+        __emitResult({
+            badgeForAdmin,
+            badgeForSuperadmin,
+            sec403Html,
+            sec503Html,
+            users401Html,
+        });
+        """,
+        hostname="localhost",
+    )
+    assert res["badgeForAdmin"] == "ROLE: ADMIN"
+    assert res["badgeForSuperadmin"] == "ROLE: SUPERADMIN (MASTER)"
+    assert "HTTP 403" in res["sec403Html"]
+    assert "Canonical Master Admin authority required" in res["sec403Html"]
+    assert "ACTIVE &amp; SYNCED" not in res["sec403Html"]
+    assert "HTTP 503" in res["sec503Html"]
+    assert "GOVERNANCE OR SERVICE UNAVAILABLE" in res["sec503Html"]
+    assert "HTTP 401" in res["users401Html"]
+    assert "Sign In Again" in res["users401Html"]
+
+
+def test_19_batch3_public_browse_honest_ui_and_no_synthetic_claims():
+    idx_txt = (REPO_ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    root_txt = (REPO_ROOT / "nexus_gaming_arena.html").read_text(encoding="utf-8")
+    app_txt = (REPO_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
+    assert idx_txt == root_txt, "Canonical HTML mismatch between templates/index.html and nexus_gaming_arena.html"
+    for forbidden in (
+        "UPI cash prize notifications",
+        "EARN +50 NEXUS COINS ON SUBMISSION",
+        "Submit Feedback &bull; Claim 50 Coins",
+        "GAMERFLICK COIN VAULT",
+        "Total Prize Escrow",
+        "+20% Traffic",
+    ):
+        assert forbidden not in idx_txt, f"Forbidden copy '{forbidden}' still in HTML"
+        assert forbidden not in app_txt, f"Forbidden copy '{forbidden}' still in app.js"
+
+    for required_id in (
+        'id="btn-browse-public-arena"',
+        'id="section-rules-faq"',
+        'id="live-matches-schedule-panel"',
+        'id="modal-media-lightbox"',
+        'id="modal-info-article"',
+    ):
+        assert required_id in idx_txt, f"Missing expected UI marker {required_id}"
+
+    res = _run_node_harness(
+        """
+        ensureEl('gateway-landing-view', 'div');
+        ensureEl('main-arena-app', 'div');
+        ensureEl('header-vault-pill', 'div');
+        ensureEl('header-coins-pill', 'div');
+        ensureEl('header-user-badge-wrap', 'div');
+        ensureEl('header-register-btn', 'button');
+        ensureEl('hero-signin-btn', 'button');
+        ensureEl('header-login-btn', 'button');
+        ensureEl('header-logout-btn', 'button');
+
+        enterPublicBrowseMode();
+        const visitorUser = state.user;
+        const visitorVaultDisplay = document.getElementById('header-vault-pill').style.display;
+        const visitorCoinsDisplay = document.getElementById('header-coins-pill').style.display;
+        const visitorLogoutDisplay = document.getElementById('header-logout-btn').style.display;
+        const visitorLoginHtml = document.getElementById('header-login-btn')._innerHTML;
+
+        state.user = { id: 'p1', username: 'player1', role: 'PLAYER', wallet_balance: 0, nexus_coins: 0 };
+        enterArenaApp(false);
+        const signedRegisterDisplay = document.getElementById('header-register-btn').style.display;
+        const signedHeroBtnDisplay = document.getElementById('hero-signin-btn').style.display;
+
+        const trendsZero = (
+            Array.isArray(DEMO_POPULARITY_TRENDS.top_trending_games) &&
+            DEMO_POPULARITY_TRENDS.top_trending_games.length === 0 &&
+            DEMO_POPULARITY_TRENDS.community_pulse.active_gamers === null
+        );
+
+        ensureEl('tournaments-grid', 'div');
+        state.user = null;
+        state.tournaments = [{ id: 'cup1', title: 'Free Scrim Cup', game_title: 'BGMI', entry_fee: 0, prize_pool: 0, participants_count: 0, max_participants: 16 }];
+        renderTournaments('all', '');
+        const cardsCount = document.getElementById('tournaments-grid').children.length;
+        const cardHtml = cardsCount > 0 ? document.getElementById('tournaments-grid').children[0]._innerHTML : '';
+
+        __emitResult({
+            visitorUser,
+            visitorVaultDisplay,
+            visitorCoinsDisplay,
+            visitorLogoutDisplay,
+            visitorLoginHtml,
+            signedRegisterDisplay,
+            signedHeroBtnDisplay,
+            trendsZero,
+            cardsCount,
+            cardHtml,
+        });
+        """,
+        hostname="localhost",
+    )
+    assert res["visitorUser"] is None
+    assert res["visitorVaultDisplay"] == "none"
+    assert res["visitorCoinsDisplay"] == "none"
+    assert res["visitorLogoutDisplay"] == "none"
+    assert "SIGN IN" in res["visitorLoginHtml"]
+    assert res["signedRegisterDisplay"] == "none"
+    assert res["signedHeroBtnDisplay"] == "none"
+    assert res["trendsZero"] is True
+    assert res["cardsCount"] == 1
+    assert "0/16 Slots Locked" in res["cardHtml"]
+    assert "Sign In to Join" in res["cardHtml"]
+    assert "500 Coins" not in res["cardHtml"]
+
+
+def test_20_batch5_quests_ticker_seed_and_favicon(tmp_path):
+    idx_txt = (REPO_ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    assert '<link rel="icon" type="image/png" href="static/icons/icon-192.png">' in idx_txt
+
+    # 1. Frontend: anonymous loadQuests must never call /api/quests; authenticated loadQuests must call it
+    res = _run_node_harness(
+        """
+        const seenUrls = [];
+        setFetch(async (url) => {
+            seenUrls.push(String(url));
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json: async () => ({ quests: [], nexus_coins: 0, daily_streak: 1 }),
+            };
+        });
+        ensureEl('quests-container', 'div');
+        state.user = null;
+        state.token = null;
+        await loadQuests();
+        const anonFetchCount = seenUrls.filter(u => u.includes('/api/quests')).length;
+        const anonQuestsHtml = document.getElementById('quests-container')._innerHTML;
+
+        state.user = { id: 'q_guest', username: 'guest_u', role: 'GUEST', is_guest: true };
+        await loadQuests();
+        const guestFetchCount = seenUrls.filter(u => u.includes('/api/quests')).length;
+
+        state.user = { id: 'q_u1', username: 'real_player', role: 'PLAYER', is_guest: false };
+        state.token = 'jwt_header_tok';
+        await loadQuests();
+        const authFetchCount = seenUrls.filter(u => u.includes('/api/quests')).length;
+
+        __emitResult({ anonFetchCount, guestFetchCount, authFetchCount, anonQuestsHtml });
+        """,
+        hostname="localhost",
+    )
+    assert res["anonFetchCount"] == 0
+    assert res["guestFetchCount"] == 0
+    assert res["authFetchCount"] == 1
+    assert "Sign In to View Daily Quests" in res["anonQuestsHtml"]
+
+    # 2. Backend isolated DB: /favicon.ico 200, /api/quests still 401 anon & 200 auth, /api/ticker clean seed
+    db_path = (tmp_path / "r5933_batch5_fix.db").resolve()
+    with mock.patch.dict(
+        os.environ,
+        {
+            "NEXUS_ENV": "test",
+            "NEXUS_ISOLATED_TEST_MODE": "true",
+            "NEXUS_TEST_DB_PATH": str(db_path),
+            "NEXUS_GOVERNANCE_ANCHOR_KEY": "",
+        },
+        clear=False,
+    ), mock.patch.object(config, "DB_PATH", db_path), mock.patch.object(database, "DB_PATH", db_path):
+        database.init_db(db_path=db_path, suppress_credential_backup=True, skip_admin_bootstrap=True)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            INSERT INTO users (id, username, email, password_hash, role, status, two_factor_enabled, two_factor_method, nexus_coins, token_version, created_at)
+            VALUES ('b5_p1', 'b5_p1', 'b5p1@test.local', ?, 'PLAYER', 'ACTIVE', 0, 'OTP', 0, 1, ?)
+            """,
+            (hash_password("Batch5Player!2026#"), now_iso),
+        )
+        conn.commit()
+        conn.close()
+
+        client = TestClient(main_mod.app)
+        fav = client.get("/favicon.ico")
+        assert fav.status_code == 200
+        assert len(fav.content) > 0
+
+        q_anon = client.get("/api/quests")
+        assert q_anon.status_code == 401
+
+        tok = create_jwt_token({"sub": "b5_p1", "username": "b5_p1", "role": "PLAYER", "token_version": 1})
+        q_auth = client.get("/api/quests", headers={"Authorization": f"Bearer {tok}"})
+        assert q_auth.status_code == 200
+        assert "quests" in q_auth.json()
+
+        ticker = client.get("/api/ticker")
+        assert ticker.status_code == 200
+        ticker_text = json.dumps(ticker.json())
+        assert "GAMERFLICK COIN VAULT" not in ticker_text
+        assert "CLAIM DAILY +50 NEXUS COINS" not in ticker_text
+        assert "PRIZE ESCROW 100%" not in ticker_text
+        assert "MONETARY LOCK ACTIVE" in ticker_text
+
+
+def test_21_r5935_financial_lock_ui_consistency():
+    for rel in ("templates/index.html", "nexus_gaming_arena.html", "dist/index.html"):
+        html_txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "+50 COINS" not in html_txt, f"Forbidden '+50 COINS' present in {rel}"
+        assert ">BUY NEXUS COINS<" not in html_txt, f"Forbidden '>BUY NEXUS COINS<' present in {rel}"
+        assert ">Buy Pack<" not in html_txt, f"Forbidden '>Buy Pack<' present in {rel}"
+        assert 'id="quests-coin-packs-section"' in html_txt
+        start = html_txt.index('id="quests-coin-packs-section"')
+        end = html_txt.index('id="quests-redeem-store-section"', start)
+        packs_section = html_txt[start:end]
+        for forbidden in ("₹49", "₹119", "₹299", "₹799", "Buy Pack", "promptBuyCoinPackage"):
+            assert forbidden not in packs_section, f"Forbidden '{forbidden}' in Coin Packs section of {rel}"
+        assert "Nexus Coin purchases are currently unavailable." in packs_section
+
+    app_txt = (REPO_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "Claimed +70 Nexus Coins" not in app_txt
+
+    res = _run_node_harness(
+        """
+        ensureEl('modal-feedback', 'div');
+        openFeedbackModal();
+        const feedbackOpened = !document.getElementById('modal-feedback').classList.contains('hidden');
+
+        // Daily check-in network error must show error toast, never success
+        setFetch(async () => { throw new Error('network down'); });
+        await claimDailyCheckinReward();
+
+        // Daily check-in 401/503 HTTP error must show error toast, never success
+        setFetch(async () => ({
+            ok: false,
+            status: 401,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ detail: 'Not authenticated' }),
+        }));
+        await claimDailyCheckinReward();
+
+        __emitResult({ feedbackOpened, toasts });
+        """,
+        hostname="localhost",
+    )
+    assert res["feedbackOpened"] is True
+    assert len(res["toasts"]) == 2
+    assert all(t["type"] == "error" for t in res["toasts"])
+    assert not any("Claimed +70" in t["msg"] or t["type"] == "success" for t in res["toasts"])
+
+
+def test_22_r5937_locked_economy_and_modal_close_scope():
+    css_txt = (REPO_ROOT / "static" / "css" / "style.css").read_text(encoding="utf-8")
+    assert '.fixed.inset-0[id^="modal-"] button[onclick*="closeModal"]' not in css_txt
+    assert ".modal-close-btn {" in css_txt
+
+    for rel in ("templates/index.html", "nexus_gaming_arena.html", "dist/index.html"):
+        html_txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for forbidden in (
+            "GamerFlick Dual-Economy Vault",
+            "Live Rewards Active",
+            "Redeem tokens for real wallet cash",
+            "₹100 Cash Wallet Credit",
+            "1,000 Valorant Points",
+            "300 BGMI Unknown Cash (UC)",
+            "Official tournament prize earnings",
+            ">Prize Earnings<",
+            "Pay via BillDesk / UPI",
+        ):
+            assert forbidden not in html_txt, f"Forbidden claim '{forbidden}' present in {rel}"
+        assert 'id="quests-redeem-store-section"' in html_txt
+        s_idx = html_txt.index('id="quests-redeem-store-section"')
+        e_idx = html_txt.index('id="tab-leaderboard"', s_idx)
+        redeem_sec = html_txt[s_idx:e_idx]
+        assert "Rewards redemption is currently unavailable." in redeem_sec
+        assert "redeemReward(" not in redeem_sec
+        assert ">Redeem<" not in redeem_sec
+
+    app_txt = (REPO_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "Reward redeemed successfully!" not in app_txt
+
+    res = _run_node_harness(
+        """
+        setFetch(async () => { throw new Error('offline'); });
+        await redeemReward('WALLET_INR');
+
+        setFetch(async () => ({
+            ok: false,
+            status: 503,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ detail: 'Monetary transactions are currently disabled pending regulatory and legal compliance.' }),
+        }));
+        await redeemReward('WALLET_INR');
+
+        ensureEl('leaderboard-tbody', 'tbody');
+        ensureEl('podium-container', 'div');
+        state.leaderboard = [{ username: 'champ1', elo_rating: 1450, matches_played: 10, matches_won: 7, tournaments_won: 2 }];
+        renderLeaderboard();
+        const lbHtml = document.getElementById('leaderboard-tbody').children[0]?._innerHTML || '';
+
+        __emitResult({ toasts, lbHtml });
+        """,
+        hostname="localhost",
+    )
+    assert len(res["toasts"]) == 2
+    assert all(t["type"] == "error" for t in res["toasts"])
+    assert not any(t["type"] == "success" for t in res["toasts"])
+    assert "₹" not in res["lbHtml"]
+    assert "2 Titles" in res["lbHtml"]
+
+
+def test_23_r5939_wallet_modals_and_redeem_503(tmp_path):
+    for rel in ("templates/index.html", "nexus_gaming_arena.html", "dist/index.html"):
+        html_txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        wallet_start = html_txt.index('id="modal-wallet"')
+        wallet_end = html_txt.index('id="modal-rbi-compliance"', wallet_start)
+        wallet_sec = html_txt[wallet_start:wallet_end]
+
+        for forbidden in (
+            "₹49",
+            "₹119",
+            "₹299",
+            "₹799",
+            "Instant Vault Credit",
+            "NPCI Verified",
+            "PRO ELITE &bull; ACTIVE",
+            "recharge-tile-100",
+            "recharge-amount-input",
+            "withdraw-amount",
+            "withdraw-destination",
+            "withdraw-2fa-code",
+            "BillDesk",
+        ):
+            assert forbidden not in wallet_sec, f"Forbidden '{forbidden}' in #modal-wallet of {rel}"
+
+        assert "Coin purchases are currently unavailable pending regulatory and legal compliance." in wallet_sec
+        assert "Deposits &amp; Wallet Recharges Unavailable" in wallet_sec or "Wallet Recharges &amp; Deposits Locked" in wallet_sec
+        assert "Withdrawals Unavailable" in wallet_sec
+
+    app_txt = (REPO_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    for forbidden_js in (
+        "50,000 INR (Simulated)",
+        "25,000 INR (Simulated)",
+        "organized with prize escrow!",
+        "Escrow Disbursed:",
+        "PRO ELITE &bull; ACTIVE",
+        "UPI handle prefilled",
+    ):
+        assert forbidden_js not in app_txt, f"Forbidden JS string '{forbidden_js}' still in static/js/app.js"
+
+    js_res = _run_node_harness(
+        """
+        ensureEl('reg-game-tag', 'span');
+        ensureEl('reg-title', 'h3');
+        ensureEl('reg-fee', 'span');
+        ensureEl('reg-prize', 'span');
+        ensureEl('reg-coins-cost', 'span');
+        ensureEl('reg-gw-btn-COINS', 'button');
+        ensureEl('reg-submit-btn', 'button');
+        ensureEl('coin-checkout-submit-text', 'span');
+
+        state.tournaments = [{ id: 'free_t1', title: 'Community Cup', entry_fee: 0, prize_pool: 0 }];
+        openRegisterModal('free_t1');
+        const regPrize = document.getElementById('reg-prize').innerText;
+
+        await executeCoinCheckoutPurchase();
+        selectUpiApp('gpay');
+        disburseTournamentEscrow('free_t1');
+        dispatchAdminTestTopup({ preventDefault() {} });
+
+        __emitResult({
+            regPrize,
+            submitText: document.getElementById('coin-checkout-submit-text').innerText,
+            toasts,
+        });
+        """,
+        hostname="localhost",
+    )
+    assert js_res["regPrize"] == "Free Community Bracket"
+    assert not any(t["type"] == "success" for t in js_res["toasts"])
+
+    # Backend middleware / auth / CSRF / validation / financial-lock order on /api/coins/redeem
+    db_path = tmp_path / "r5939_redeem.db"
+    with mock.patch.dict(
+        os.environ,
+        {
+            "NEXUS_ENV": "test",
+            "NEXUS_ISOLATED_TEST_MODE": "true",
+            "NEXUS_TEST_DB_PATH": str(db_path),
+            "NEXUS_GOVERNANCE_ANCHOR_KEY": "",
+        },
+        clear=False,
+    ), mock.patch.object(config, "DB_PATH", db_path), mock.patch.object(database, "DB_PATH", db_path):
+        database.init_db(db_path=db_path, suppress_credential_backup=True, skip_admin_bootstrap=True)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            INSERT INTO users (id, username, email, password_hash, role, status, two_factor_enabled, two_factor_method, nexus_coins, token_version, created_at)
+            VALUES ('r39_p1', 'r39_p1', 'r39p1@test.local', ?, 'PLAYER', 'ACTIVE', 0, 'OTP', 5000, 1, ?)
+            """,
+            (hash_password("R5939Player!2026#"), now_iso),
+        )
+        conn.commit()
+        conn.close()
+
+        client = TestClient(main_mod.app)
+        tok = create_jwt_token({"sub": "r39_p1", "username": "r39_p1", "role": "PLAYER", "token_version": 1})
+
+        # 1. Unauthenticated -> 401
+        r_unauth = client.post("/api/coins/redeem", json={"reward_type": "WALLET_INR"})
+        assert r_unauth.status_code == 401
+
+        # 2. Cookie without Origin/Referer -> 403 CSRF
+        client.cookies.set("nexus_token", tok)
+        r_csrf = client.post("/api/coins/redeem", json={"reward_type": "WALLET_INR"})
+        assert r_csrf.status_code == 403
+        client.cookies.clear()
+
+        # 3. Authenticated missing field -> 422 Pydantic validation
+        headers = {"Authorization": f"Bearer {tok}"}
+        r_422 = client.post("/api/coins/redeem", json={}, headers=headers)
+        assert r_422.status_code == 422
+
+        # 4. Authenticated valid reward types -> 503 FINANCIAL_LOCKED_DETAIL and 0 coin ledger writes
+        for rtype in ("WALLET_INR", "TOURNAMENT_PASS", "VALORANT_POINTS", "BGMI_UC"):
+            r_503 = client.post(
+                "/api/coins/redeem",
+                json={"reward_type": rtype, "idempotency_key": f"r5939_{rtype}"},
+                headers=headers,
+            )
+            assert r_503.status_code == 503, f"{rtype} -> {r_503.status_code}: {r_503.text}"
+            assert r_503.json().get("detail") == config.FINANCIAL_LOCKED_DETAIL
+
+        chk = sqlite3.connect(str(db_path))
+        assert chk.execute("SELECT COUNT(*) FROM coin_ledger_entries").fetchone()[0] == 0
+        assert chk.execute("SELECT nexus_coins FROM users WHERE id = 'r39_p1'").fetchone()[0] == 5000
+        chk.close()
+

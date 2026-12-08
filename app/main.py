@@ -185,6 +185,13 @@ def service_worker_route():
     )
     return Response(content=fallback_sw, media_type="application/javascript")
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon_route():
+    for candidate in [STATIC_DIR / "icons" / "icon-192.png", STATIC_DIR / "icons" / "icon-512.png"]:
+        if candidate.exists():
+            return FileResponse(candidate, media_type="image/png")
+    return Response(status_code=204)
+
 # ==========================================
 # 1. SECURITY HEADERS & EXCEPTION SHIELD
 # ==========================================
@@ -279,6 +286,31 @@ async def websocket_live_endpoint(websocket: WebSocket):
 # ==========================================
 # 3. AUTHENTICATION DEPENDENCIES & CSRF PROTECTION
 # ==========================================
+
+def _should_use_secure_cookie(request: Request) -> bool:
+    """Enforces Secure cookies in production/staging and HTTPS; allows plain-HTTP cookies only in local dev/test."""
+    from .config import resolve_nexus_env
+    try:
+        if resolve_nexus_env() in ("production", "staging"):
+            return True
+    except Exception:
+        return True
+    if request.url.scheme == "https":
+        return True
+    xfp = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return xfp == "https"
+
+
+def _clear_nexus_token_cookie(resp: Response, request: Request) -> None:
+    """Clears the nexus_token session cookie with matching security attributes."""
+    resp.delete_cookie(
+        key="nexus_token",
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=_should_use_secure_cookie(request),
+    )
+
 
 def validate_csrf_request(request: Request, auth_method: str = "BEARER") -> None:
     """
@@ -1255,27 +1287,6 @@ async def register_user(req: UserRegisterRequest, request: Request, response: Re
             else:
                 acc_id = acc_row["id"]
 
-            try:
-                # record_transaction respects outer savepoint when conn is passed
-                record_transaction(
-                    debit_account_id=PLATFORM_ESCROW_ACCOUNT_ID,
-                    credit_account_id=acc_id,
-                    amount_cents=10000,  # $100.00
-                    category="DEPOSIT",
-                    idempotency_key=f"signup_bonus_{user_id}",
-                    description="Welcome Sign-up Esports Credits",
-                    check_balance=False,
-                    conn=conn
-                )
-            except Exception as tx_err:
-                safe_log_registration_event(
-                    logging.WARNING,
-                    "WELCOME_BONUS_NOTICE",
-                    correlation_id=correlation_id,
-                    exc=tx_err,
-                    user_id=user_id
-                )
-
         # Cloud sync inside registration workflow
         try:
             from .cloud_sync import cloud_sync_user
@@ -1337,6 +1348,12 @@ async def register_user(req: UserRegisterRequest, request: Request, response: Re
         )
 
         if is_pre_verified:
+            acc_id_ro = get_user_account_id_readonly(user_id, conn)
+            balance_cents = get_account_balance_cents(acc_id_ro, conn)
+            cursor.execute("SELECT nexus_coins FROM users WHERE id = ?", (user_id,))
+            reg_user_row = cursor.fetchone()
+            db_nexus_coins = int(reg_user_row["nexus_coins"]) if (reg_user_row and reg_user_row["nexus_coins"] is not None) else 0
+            wallet_balance = balance_cents / 100.0
             token = create_jwt_token({
                 "sub": user_id,
                 "username": req.username,
@@ -1365,8 +1382,14 @@ async def register_user(req: UserRegisterRequest, request: Request, response: Re
                     "two_factor_enabled": False,
                     "two_factor_method": "OTP",
                     "elo_rating": 1200,
-                    "nexus_coins": 100,
-                    "wallet_balance": 100.00
+                    "nexus_coins": db_nexus_coins,
+                    "wallet_balance": wallet_balance
+                },
+                "wallet": {
+                    "balance": wallet_balance,
+                    "currency": "INR",
+                    "nexus_coins": db_nexus_coins,
+                    "financial_transactions_active": False
                 }
             }
 
@@ -1737,6 +1760,11 @@ def verify_account(req: VerifyAccountRequest, response: Response):
         except Exception as cs_err:
             logger.warning(f"[CloudSync] Verify account cloud sync notice: {cs_err}")
 
+        acc_id_ro = get_user_account_id_readonly(user["id"], conn)
+        balance_cents = get_account_balance_cents(acc_id_ro, conn)
+        db_nexus_coins = int(user.get("nexus_coins")) if user.get("nexus_coins") is not None else 0
+        wallet_balance = balance_cents / 100.0
+
         return {
             "status": "SUCCESS",
             "message": "Account successfully verified and activated! Welcome to Nexus Gaming Arena.",
@@ -1750,6 +1778,8 @@ def verify_account(req: VerifyAccountRequest, response: Response):
                 "two_factor_enabled": bool(user["two_factor_enabled"]),
                 "phone_verified": bool(user["phone_verified"]),
                 "elo_rating": user["elo_rating"],
+                "nexus_coins": db_nexus_coins,
+                "wallet_balance": wallet_balance,
                 "bio": user.get("bio") or "",
                 "primary_game": user.get("primary_game") or "Valorant",
                 "in_game_name": user.get("in_game_name") or user["username"],
@@ -1757,6 +1787,12 @@ def verify_account(req: VerifyAccountRequest, response: Response):
                 "clan_name": user.get("clan_name") or "",
                 "gaming_rig": user.get("gaming_rig") or "",
                 "gamer_tags": user.get("gamer_tags") or ""
+            },
+            "wallet": {
+                "balance": wallet_balance,
+                "currency": "INR",
+                "nexus_coins": db_nexus_coins,
+                "financial_transactions_active": False
             }
         }
     finally:
@@ -2189,20 +2225,10 @@ async def google_auth_login(req: GoogleAuthRequest, request: Request, response: 
             conn.commit()
 
             try:
-                acc_id = get_or_create_user_account(user_id, conn)
-                record_transaction(
-                    debit_account_id=PLATFORM_ESCROW_ACCOUNT_ID,
-                    credit_account_id=acc_id,
-                    amount_cents=10000,
-                    category="DEPOSIT",
-                    idempotency_key=f"signup_bonus_{user_id}",
-                    description="Welcome Sign-up Esports Credits",
-                    check_balance=False,
-                    conn=conn
-                )
+                get_or_create_user_account(user_id, conn)
                 conn.commit()
-            except Exception as tx_err:
-                logger.warning(f"[WelcomeBonus] Sign-up bonus notice: {tx_err}")
+            except Exception as acc_err:
+                logger.warning(f"[WalletInit] Google auth wallet account init notice: {acc_err}")
 
             cursor.execute("SELECT * FROM users WHERE id = ?", (user_id,))
             user_dict = dict(cursor.fetchone())
@@ -2230,9 +2256,14 @@ async def google_auth_login(req: GoogleAuthRequest, request: Request, response: 
             value=token,
             httponly=True,
             samesite="strict",
-            secure=True,
+            secure=_should_use_secure_cookie(request),
             max_age=86400
         )
+
+        acc_id_ro = get_user_account_id_readonly(user_dict["id"], conn)
+        balance_cents = get_account_balance_cents(acc_id_ro, conn)
+        db_nexus_coins = int(user_dict.get("nexus_coins")) if user_dict.get("nexus_coins") is not None else 0
+        wallet_balance = balance_cents / 100.0
 
         return {
             "status": "SUCCESS",
@@ -2246,7 +2277,15 @@ async def google_auth_login(req: GoogleAuthRequest, request: Request, response: 
                 "avatar_url": user_dict["avatar_url"],
                 "two_factor_enabled": bool(user_dict["two_factor_enabled"]),
                 "phone_verified": bool(user_dict["phone_verified"]),
-                "elo_rating": user_dict["elo_rating"]
+                "elo_rating": user_dict["elo_rating"],
+                "nexus_coins": db_nexus_coins,
+                "wallet_balance": wallet_balance
+            },
+            "wallet": {
+                "balance": wallet_balance,
+                "currency": "INR",
+                "nexus_coins": db_nexus_coins,
+                "financial_transactions_active": False
             }
         }
     finally:
@@ -2419,13 +2458,13 @@ async def login_user(req: UserLoginRequest, request: Request, response: Response
             "token_version": int(user.get("token_version") or 1)
         })
 
-        # Phase 2: Secure Session Token Management (HttpOnly, Secure, SameSite=Strict)
+        # Phase 2: Secure Session Token Management (HttpOnly, SameSite=Strict, Secure on HTTPS/prod)
         response.set_cookie(
             key="nexus_token",
             value=token,
             httponly=True,
             samesite="strict",
-            secure=True,
+            secure=_should_use_secure_cookie(request),
             max_age=86400
         )
 
@@ -2549,13 +2588,7 @@ def logout(
                 "revoked": False
             }
         )
-        resp.delete_cookie(
-            key="nexus_token",
-            path="/",
-            httponly=True,
-            samesite="strict",
-            secure=True
-        )
+        _clear_nexus_token_cookie(resp, request)
         return resp
 
     try:
@@ -2574,13 +2607,7 @@ def logout(
                     "revoked": False
                 }
             )
-            resp.delete_cookie(
-                key="nexus_token",
-                path="/",
-                httponly=True,
-                samesite="strict",
-                secure=True
-            )
+            _clear_nexus_token_cookie(resp, request)
             return resp
 
         conn.commit()
@@ -2598,13 +2625,7 @@ def logout(
                 "revoked": False
             }
         )
-        resp.delete_cookie(
-            key="nexus_token",
-            path="/",
-            httponly=True,
-            samesite="strict",
-            secure=True
-        )
+        _clear_nexus_token_cookie(resp, request)
         return resp
     finally:
         try:
@@ -2621,13 +2642,7 @@ def logout(
             "revoked": True
         }
     )
-    resp.delete_cookie(
-        key="nexus_token",
-        path="/",
-        httponly=True,
-        samesite="strict",
-        secure=True
-    )
+    _clear_nexus_token_cookie(resp, request)
     return resp
 
 
@@ -5423,6 +5438,7 @@ async def claim_referral_code(req: ReferralClaimRequest, user: Dict[str, Any] = 
 
 @app.post("/api/coins/redeem")
 async def redeem_coins(req: CoinRedeemRequest, user: Dict[str, Any] = Depends(get_current_user)):
+    check_financial_transactions_active()
     conn = get_db_connection()
     try:
         conn.execute("BEGIN IMMEDIATE;")
@@ -8468,10 +8484,10 @@ def reset_ticker_defaults(user: Dict[str, Any] = Depends(require_admin_or_coadmi
         cursor.execute("DELETE FROM live_ticker")
         now_iso = datetime.now(timezone.utc).isoformat()
         default_ticker = [
-            (str(uuid.uuid4()), "SEASON 1 LAUNCH", "NEXUS GAMING ARENA IS OFFICIALLY LIVE • REGISTRATIONS OPEN", "cyan", "fa-bolt", "#tournaments", 1, 1, now_iso, now_iso),
-            (str(uuid.uuid4()), "GAMERFLICK COIN VAULT", "CLAIM DAILY +50 NEXUS COINS & UNLOCK FREE PASSES", "amber", "fa-coins", None, 1, 2, now_iso, now_iso),
-            (str(uuid.uuid4()), "PRIZE ESCROW", "TOURNAMENT PRIZE ESCROW 100% SECURE & AUDITED", "green", "fa-shield-halved", None, 1, 3, now_iso, now_iso),
-            (str(uuid.uuid4()), "COMPETITIVE ARENA", "OFFICIAL ESPORTS TOURNAMENTS & RANKED LEADERBOARDS LIVE", "violet", "fa-trophy", "#tournaments", 1, 4, now_iso, now_iso)
+            (str(uuid.uuid4()), "SEASON 1 ARENA", "NEXUS GAMING ARENA IS LIVE • FREE COMMUNITY TOURNAMENTS OPEN", "cyan", "fa-bolt", "#tournaments", 1, 1, now_iso, now_iso),
+            (str(uuid.uuid4()), "MONETARY LOCK ACTIVE", "DEPOSITS, PAID ENTRIES & COIN PURCHASES DISABLED PENDING COMPLIANCE", "amber", "fa-lock", None, 1, 2, now_iso, now_iso),
+            (str(uuid.uuid4()), "FAIR-PLAY AUDIT", "REFEREE-MODERATED BRACKETS & VERIFIED MATCH REPORTING", "green", "fa-shield-halved", None, 1, 3, now_iso, now_iso),
+            (str(uuid.uuid4()), "SUPPORTED TITLES", "BGMI • FREE FIRE MAX • MOBILE LEGENDS • VALORANT • CS2", "violet", "fa-trophy", "#tournaments", 1, 4, now_iso, now_iso)
         ]
         cursor.executemany("""
         INSERT INTO live_ticker (

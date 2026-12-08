@@ -4,8 +4,8 @@
   "canonical_count": 16,
   "files": {
     "index.html": {
-      "size": 646538,
-      "sha256": "5dbd9f76d983e77ff6b603253df46a3327985960a5588ddcdc7b9d39a2b2f86e"
+      "size": 634315,
+      "sha256": "158d754fec8e868c3021ca2f896663efce36ad532840623e5a8401f3764c8e4b"
     },
     "manifest.json": {
       "size": 818,
@@ -20,8 +20,8 @@
       "sha256": "c48524729473c3c2312163033275ad20f7566150ca9805a769d7823710d3abbf"
     },
     "static/css/style.css": {
-      "size": 72795,
-      "sha256": "b293194d9686435816de950142efab11b04b1da2936c3463e5749875281ffca2"
+      "size": 176416,
+      "sha256": "2f62ab1754f2a64e96083d8e384ef6482a7c2853f4d0c20a32bd382a7a980220"
     },
     "static/icons/icon-192.png": {
       "size": 1955,
@@ -36,8 +36,8 @@
       "sha256": "a5afc2a17be7c4ebd56455951df1bcd738e99504a70298991f9af43e2afa9845"
     },
     "static/js/app.js": {
-      "size": 852898,
-      "sha256": "1d85caf2dabf26f75ea3a70628ee93b33d358596727a663db764f6d0d16157c2"
+      "size": 895771,
+      "sha256": "7d47132bcf8fc5457763ea2b6f1580ef24832c056e188903c4265de8412cd32f"
     },
     "static/js/login-wave.js": {
       "size": 11440,
@@ -61,11 +61,11 @@
     },
     "static/sw.js": {
       "size": 2352,
-      "sha256": "d695b64509e40dccee65ba49d6f051ec37cccd99c442802f938b76295574acf9"
+      "sha256": "ad9242b8a2e7085de659ccf77c910ad9bbce51eef6f2309ca39b9262e8c6ca65"
     },
     "sw.js": {
       "size": 2352,
-      "sha256": "d695b64509e40dccee65ba49d6f051ec37cccd99c442802f938b76295574acf9"
+      "sha256": "ad9242b8a2e7085de659ccf77c910ad9bbce51eef6f2309ca39b9262e8c6ca65"
     }
   }
 }

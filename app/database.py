@@ -2621,13 +2621,13 @@ def _run_init_schema(conn, suppress_credential_backup: bool = False, skip_admin_
 
         default_ticker = [
 
-            (str(uuid.uuid4()), "SEASON 1 LAUNCH", "NEXUS GAMING ARENA IS OFFICIALLY LIVE • REGISTRATIONS OPEN", "cyan", "fa-bolt", "#tournaments", 1, 1, now_iso, now_iso),
+            (str(uuid.uuid4()), "SEASON 1 ARENA", "NEXUS GAMING ARENA IS LIVE • FREE COMMUNITY TOURNAMENTS OPEN", "cyan", "fa-bolt", "#tournaments", 1, 1, now_iso, now_iso),
 
-            (str(uuid.uuid4()), "GAMERFLICK COIN VAULT", "CLAIM DAILY +50 NEXUS COINS & UNLOCK FREE PASSES", "amber", "fa-coins", None, 1, 2, now_iso, now_iso),
+            (str(uuid.uuid4()), "MONETARY LOCK ACTIVE", "DEPOSITS, PAID ENTRIES & COIN PURCHASES DISABLED PENDING COMPLIANCE", "amber", "fa-lock", None, 1, 2, now_iso, now_iso),
 
-            (str(uuid.uuid4()), "PRIZE ESCROW", "TOURNAMENT PRIZE ESCROW 100% SECURE & AUDITED", "green", "fa-shield-halved", None, 1, 3, now_iso, now_iso),
+            (str(uuid.uuid4()), "FAIR-PLAY AUDIT", "REFEREE-MODERATED BRACKETS & VERIFIED MATCH REPORTING", "green", "fa-shield-halved", None, 1, 3, now_iso, now_iso),
 
-            (str(uuid.uuid4()), "COMPETITIVE ARENA", "OFFICIAL ESPORTS TOURNAMENTS & RANKED LEADERBOARDS LIVE", "violet", "fa-trophy", "#tournaments", 1, 4, now_iso, now_iso)
+            (str(uuid.uuid4()), "SUPPORTED TITLES", "BGMI • FREE FIRE MAX • MOBILE LEGENDS • VALORANT • CS2", "violet", "fa-trophy", "#tournaments", 1, 4, now_iso, now_iso)
 
         ]
 

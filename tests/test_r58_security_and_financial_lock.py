@@ -817,20 +817,14 @@ def test_r58_2_external_vouchers_blocked_and_guest_zero_balance():
     finally:
         conn.close()
 
-    # 1. External gift vouchers blocked fail-closed with 503
-    for voucher in ("VALORANT_POINTS", "BGMI_UC"):
-        r_voucher = client.post("/api/coins/redeem", json={
-            "reward_type": voucher,
-            "idempotency_key": f"r58_2_voucher_{voucher}",
+    # 1. All coin redemptions blocked fail-closed with 503 and standard financial-lock detail
+    for reward_type in ("VALORANT_POINTS", "BGMI_UC", "WALLET_INR", "TOURNAMENT_PASS"):
+        r_redeem = client.post("/api/coins/redeem", json={
+            "reward_type": reward_type,
+            "idempotency_key": f"r58_2_redeem_{reward_type}",
         }, headers=player_headers)
-        assert r_voucher.status_code == 503, f"{voucher} returned {r_voucher.status_code}: {r_voucher.text}"
-
-    # Cash redemption stays 400 regulatory compliance lock
-    r_cash = client.post("/api/coins/redeem", json={
-        "reward_type": "WALLET_INR",
-        "idempotency_key": "r58_2_cash",
-    }, headers=player_headers)
-    assert r_cash.status_code == 400
+        assert r_redeem.status_code == 503, f"{reward_type} returned {r_redeem.status_code}: {r_redeem.text}"
+        assert r_redeem.json().get("detail") == config.FINANCIAL_LOCKED_DETAIL
 
     # 2. Guest initialization succeeds without calling financial ledger and assigns zero balance
     r_guest = client.post("/api/auth/guest")

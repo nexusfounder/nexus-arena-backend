@@ -1,10 +1,10 @@
 // Nexus Gaming Arena Service Worker - PWA Mobile Acceleration
-const CACHE_NAME = 'nexus-arena-v7.5.0';
+const CACHE_NAME = 'nexus-arena-v7.6.0';
 
 const PRECACHE_ASSETS = [
     '/',
-    '/static/css/style.css?v=7.5.0',
-    '/static/js/app.js?v=7.5.0',
+    '/static/css/style.css?v=7.6.0',
+    '/static/js/app.js?v=7.6.0',
     '/static/js/login-wave.js?v=6.9.0',
     '/static/js/three.min.js?v=128',
     '/static/manifest.json',

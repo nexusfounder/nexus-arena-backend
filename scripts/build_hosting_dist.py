@@ -38,11 +38,17 @@ def build_dist(project_root: Path) -> int:
 
     dist_dir = project_root / "dist"
     static_dir = project_root / "static"
-    source_html = project_root / "nexus_gaming_arena.html"
+    source_html = project_root / "templates" / "index.html"
+    mirror_html = project_root / "nexus_gaming_arena.html"
 
     if not source_html.exists():
-        print(f"[X] FATAL: Source HTML not found: {source_html}")
+        print(f"[X] FATAL: Canonical HTML not found: {source_html}")
         return 1
+
+    # Keep root nexus_gaming_arena.html synchronized with canonical templates/index.html
+    if not mirror_html.exists() or source_html.read_bytes() != mirror_html.read_bytes():
+        shutil.copy2(source_html, mirror_html)
+        print(f"[*] Synchronized: templates/{source_html.name} -> {mirror_html.name}")
 
     # 1. Clean existing dist directory
     if dist_dir.exists():
@@ -62,10 +68,10 @@ def build_dist(project_root: Path) -> int:
 
     copied_count = 0
 
-    # 3. Copy primary HTML entrypoint
+    # 3. Copy primary HTML entrypoint from canonical templates/index.html
     shutil.copy2(source_html, dist_dir / "index.html")
     copied_count += 1
-    print(f"[*] Copied: {source_html.name} -> dist/index.html")
+    print(f"[*] Copied canonical HTML: templates/{source_html.name} -> dist/index.html")
 
     # 4. Copy CSS assets
     src_css = static_dir / "css"

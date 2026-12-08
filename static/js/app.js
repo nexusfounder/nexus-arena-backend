@@ -59,11 +59,31 @@ function classifyHost(hostname) {
     return 'UNKNOWN_UNTRUSTED';
 }
 
+const CURRENT_HOSTNAME = (typeof window !== 'undefined' && window.location && typeof window.location.hostname === 'string')
+    ? window.location.hostname.trim().toLowerCase()
+    : '';
+
 const CURRENT_ENV = (typeof window !== 'undefined' && window.location) 
     ? classifyHost(window.location.hostname) 
     : 'UNKNOWN_UNTRUSTED';
 
 const IS_PREVIEW_OR_UNKNOWN = (CURRENT_ENV === 'FIREBASE_PREVIEW' || CURRENT_ENV === 'UNKNOWN_UNTRUSTED');
+
+const FIREBASE_CUSTOM_PRODUCTION_HOSTS = Object.freeze([
+    'nexusgamingarena.online',
+    'www.nexusgamingarena.online'
+]);
+
+function shouldRouteApiToProdBackend(hostname, currentEnv) {
+    if (currentEnv === 'FIREBASE_PROD') {
+        return true;
+    }
+    if (currentEnv !== 'PRODUCTION') {
+        return false;
+    }
+    const cleanHost = typeof hostname === 'string' ? hostname.trim().toLowerCase() : '';
+    return FIREBASE_CUSTOM_PRODUCTION_HOSTS.includes(cleanHost);
+}
 
 const NEUTRAL_QR_DATA_URI = "data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120' width='120' height='120'%3E%3Crect width='120' height='120' rx='10' fill='%230f172a'/%3E%3Cpath d='M60 40c-6.6 0-12 5.4-12 12v8h-2c-3.3 0-6 2.7-6 6v22c0 3.3 2.7 6 6 6h28c3.3 0 6-2.7 6-6V66c0-3.3-2.7-6-6-6h-2v-8c0-6.6-5.4-12-12-12zm-7 12c0-3.9 3.1-7 7-7s7 3.1 7 7v8H53v-8z' fill='%2338bdf8'/%3E%3Ctext x='60' y='105' font-family='monospace' font-size='8' font-weight='bold' fill='%2394a3b8' text-anchor='middle'%3EPAYMENTS LOCKED%3C/text%3E%3C/svg%3E";
 
@@ -79,9 +99,10 @@ function isFrontendFinancialLocked() {
     return _FRONTEND_FINANCIAL_LOCK_POLICY.active !== true || FRONTEND_FINANCIAL_TRANSACTIONS_ACTIVE !== false;
 }
 
-// Expose pure classifier and immutable financial lock for isolated verification
+// Expose pure classifier, router helper, and immutable financial lock for isolated verification
 if (typeof window !== 'undefined') {
     window.classifyHost = classifyHost;
+    window.shouldRouteApiToProdBackend = shouldRouteApiToProdBackend;
     window.FRONTEND_FINANCIAL_TRANSACTIONS_ACTIVE = FRONTEND_FINANCIAL_TRANSACTIONS_ACTIVE;
     window.FRONTEND_FINANCIAL_LOCK_DETAIL = FRONTEND_FINANCIAL_LOCK_DETAIL;
     window.isFrontendFinancialLocked = isFrontendFinancialLocked;
@@ -136,7 +157,7 @@ const SYNTHETIC_FIXTURES = {
             id: 'mock-t-1',
             title: 'Nexus Preview Invitational',
             game: 'BGMI',
-            prize_pool: '50,000 INR (Simulated)',
+            prize_pool: 'Free Community Bracket (Preview)',
             entry_fee: 0,
             status: 'upcoming',
             max_teams: 32,
@@ -147,7 +168,7 @@ const SYNTHETIC_FIXTURES = {
             id: 'mock-t-2',
             title: 'Cyber Clash Solo Showdown',
             game: 'Free Fire',
-            prize_pool: '25,000 INR (Simulated)',
+            prize_pool: 'Free Community Scrim (Preview)',
             entry_fee: 0,
             status: 'upcoming',
             max_teams: 48,
@@ -292,8 +313,9 @@ if (typeof window !== 'undefined') {
             }));
         }
 
-        // Branch B: Production Backend Rewriting
-        if (CURRENT_ENV === 'FIREBASE_PROD') {
+        // Branch B: Production Firebase Hosting & Custom Domain API Rewriting
+        // Note: Preview and untrusted hosts are terminated in Branch A above and never reach here.
+        if (shouldRouteApiToProdBackend(CURRENT_HOSTNAME, CURRENT_ENV)) {
             if (typeof input === 'string' && input.startsWith('/api/')) {
                 input = PROD_API_BACKEND + input;
             } else if (input instanceof Request && input.url && input.url.startsWith('/api/')) {
@@ -348,15 +370,12 @@ const DEMO_TOURNAMENTS = [];
 
 const DEMO_POPULARITY_TRENDS = {
     top_trending_tournaments: [],
-    top_trending_games: [
-        { name: "Valorant", icon: "🎯", meta_tag: "TACTICAL FPS", momentum_pct: "+15% Traffic", popularity_score: 95, tournament_count: 0 },
-        { name: "Battlegrounds Mobile India (BGMI)", icon: "📱", meta_tag: "BATTLE ROYALE", momentum_pct: "+20% Traffic", popularity_score: 98, tournament_count: 0 },
-        { name: "Counter-Strike 2", icon: "💣", meta_tag: "PRECISION SHOOTER", momentum_pct: "+10% Traffic", popularity_score: 89, tournament_count: 0 }
-    ],
+    top_trending_games: [],
     community_pulse: {
-        active_gamers: 1,
+        active_gamers: null,
         total_prize_pool_dollars: 0,
-        trending_now_label: "Season 1 Inaugural Launch"
+        compliance_hold: true,
+        trending_now_label: "Season 1 Open Brackets"
     }
 };
 
@@ -576,15 +595,30 @@ function startApp() {
 // ==========================================
 
 let audioCtx = null;
+let _audioUserActivated = false;
+
+if (typeof window !== 'undefined') {
+    const _markAudioActivated = () => {
+        _audioUserActivated = true;
+        if (audioCtx && audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+        }
+    };
+    window.addEventListener('pointerdown', _markAudioActivated, { once: true, capture: true, passive: true });
+    window.addEventListener('keydown', _markAudioActivated, { once: true, capture: true, passive: true });
+    window.addEventListener('touchstart', _markAudioActivated, { once: true, capture: true, passive: true });
+}
 
 function playCyberSound(type = 'click') {
     if (!state.audioEnabled) return;
+    const hasNativeActivation = (typeof navigator !== 'undefined' && navigator.userActivation && navigator.userActivation.hasBeenActive);
+    if (!_audioUserActivated && !hasNativeActivation) return;
     try {
         if (!audioCtx) {
             audioCtx = new (window.AudioContext || window.webkitAudioContext)();
         }
         if (audioCtx.state === 'suspended') {
-            audioCtx.resume();
+            audioCtx.resume().catch(() => {});
         }
 
         const osc = audioCtx.createOscillator();
@@ -797,7 +831,10 @@ function initWebSocket() {
         return;
     }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws/live`;
+    const wsBase = shouldRouteApiToProdBackend(CURRENT_HOSTNAME, CURRENT_ENV)
+        ? PROD_API_BACKEND.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')
+        : `${protocol}//${window.location.host}`;
+    const wsUrl = `${wsBase}/ws/live`;
     try {
         state.socket = new WebSocket(wsUrl);
         state.socket.onopen = () => console.log("[WS] Live esports feed connected.");
@@ -920,6 +957,13 @@ if (typeof firebase !== 'undefined') {
 // 1. Realtime Player Presence & Mumbai Cluster Ping
 function setupRealtimePresence() {
     if (!firebaseDb) return;
+    // Skip anonymous guest RTDB presence writes in isolated local mode while keeping authenticated production presence intact
+    const isLocalHostEnv = (CURRENT_ENV === 'LOCAL_DEV');
+    const isGuestSession = !state.token || !state.user || !!state.user.is_guest || state.user.role === 'GUEST';
+    if (isLocalHostEnv && isGuestSession) {
+        updateClusterPlayerCount(1);
+        return;
+    }
     try {
         const connectedRef = firebaseDb.ref(".info/connected");
         const presenceListRef = firebaseDb.ref("user_presence");
@@ -1169,6 +1213,13 @@ function initRememberMeCheckboxListeners() {
 }
 window.initRememberMeCheckboxListeners = initRememberMeCheckboxListeners;
 
+function isValidAuthToken(token) {
+    if (typeof token !== 'string') return false;
+    const clean = token.trim();
+    return clean.length > 0 && clean !== 'persistent_session_token' && clean !== 'null' && clean !== 'undefined';
+}
+window.isValidAuthToken = isValidAuthToken;
+
 function saveUserAuthSession(userData, token, rememberMe = true, inputIdentifier = "") {
     if (!userData || typeof userData !== 'object' || (!userData.username && !userData.id)) {
         console.warn("Invalid userData passed to saveUserAuthSession");
@@ -1180,11 +1231,19 @@ function saveUserAuthSession(userData, token, rememberMe = true, inputIdentifier
     }
 
     state.user = userData;
-    if (token) state.token = token;
+    if (isValidAuthToken(token)) {
+        state.token = token.trim();
+    } else if (!userData.is_guest) {
+        state.token = null;
+    }
 
     try {
         localStorage.setItem("nexus_user", JSON.stringify(userData));
-        if (token) localStorage.setItem("nexus_token", token);
+        if (isValidAuthToken(token)) {
+            localStorage.setItem("nexus_token", token.trim());
+        } else if (!userData.is_guest) {
+            localStorage.removeItem("nexus_token");
+        }
         sessionStorage.setItem("nexus_active_session", "true");
         localStorage.setItem("nexus_last_activity", Date.now().toString());
 
@@ -1235,7 +1294,10 @@ async function initCurrentUser() {
                 // If user selected Remember Me (or by default):
                 if (isRemembered) {
                     state.user = parsedUser;
-                    state.token = localStorage.getItem("nexus_token") || "persistent_session_token";
+                    const storedToken = (() => {
+                        try { return localStorage.getItem("nexus_token"); } catch (e) { return null; }
+                    })();
+                    state.token = isValidAuthToken(storedToken) ? storedToken.trim() : null;
                     sessionStorage.setItem("nexus_active_session", "true");
                     localStorage.setItem("nexus_last_activity", Date.now().toString());
 
@@ -1278,25 +1340,26 @@ async function initCurrentUser() {
         }
     }
 
-    // Default: clean logged-out state showing landing gateway
+    // Default: open public arena directly so visitors can browse tournaments, schedules & clips without compulsory login
     state.user = null;
     state.token = null;
     state.walletBalance = 0.00;
     state.nexusCoins = 0;
     state.dailyStreak = 0;
     state.referralCode = "";
-    showLandingGateway();
+    enterPublicBrowseMode();
 }
 
 
 async function fetchFreshUserProfile() {
-    if (!state.token || !state.user || state.user.is_guest) return;
+    if (!state.user || state.user.is_guest) return;
+    if (!isValidAuthToken(state.token) && state.token !== null) return;
     try {
-        const res = await fetch("/api/auth/me", {
-            headers: {
-                "Authorization": "Bearer " + state.token
-            }
-        });
+        const headers = {};
+        if (isValidAuthToken(state.token)) {
+            headers["Authorization"] = "Bearer " + state.token;
+        }
+        const res = await fetch("/api/auth/me", { headers });
         if (res.ok) {
             const data = await res.json();
             if (data && data.user) {
@@ -1371,6 +1434,7 @@ window.fetchFreshUserProfile = fetchFreshUserProfile;
 
 function enterArenaApp(isFreshLogin = false) {
     try {
+        document.documentElement.classList.remove("arena-public-browse");
         document.documentElement.classList.add("arena-session-active");
     } catch(e) {}
     try { updateHeaderProfile(); } catch(e) {}
@@ -1408,16 +1472,19 @@ function enterArenaApp(isFreshLogin = false) {
 
     updateHeaderProfile();
     if (typeof window.scrollTo === 'function') {
+        if (typeof window.scrollTo === 'function') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
     }
 
     if (state.user) {
         if (typeof registerCurrentDeviceSession === 'function') registerCurrentDeviceSession(state.user);
         if (typeof setupUserSessionWatcher === 'function') setupUserSessionWatcher(state.user.id || state.user.username);
+        if (!state.user.is_guest && typeof loadQuests === 'function') loadQuests();
     }
 
-    // Master Admin Login Experience: Direct routing to Admin Console on fresh login
-    if (isFreshLogin && typeof isMainAdminUser === 'function' && isMainAdminUser()) {
+    // Admin Login Experience: Direct routing to Admin Console on fresh login for operational/master admins
+    if (isFreshLogin && typeof isAdminUser === 'function' && isAdminUser()) {
         if (typeof switchTab === 'function') {
             switchTab('admin');
         }
@@ -1439,6 +1506,7 @@ function enterArenaApp(isFreshLogin = false) {
 function showLandingGateway() {
     try {
         document.documentElement.classList.remove("arena-session-active");
+        document.documentElement.classList.remove("arena-public-browse");
     } catch(e) {}
     state.user = null;
     state.token = null;
@@ -1484,9 +1552,50 @@ function showLandingGateway() {
     // Automatically pre-fill remembered credentials on landing gateway
     populateRememberedCredentials();
     if (typeof window.scrollTo === 'function') {
+        if (typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    }
+}
+
+function enterPublicBrowseMode() {
+    try {
+        document.documentElement.classList.add("arena-session-active");
+        document.documentElement.classList.add("arena-public-browse");
+        document.documentElement.classList.remove("arena-session-guest");
+    } catch(e) {}
+    state.user = null;
+    state.token = null;
+    state.walletBalance = 0.00;
+    state.nexusCoins = 0;
+    state.dailyStreak = 0;
+    state.referralCode = "";
+    const landingView = document.getElementById("gateway-landing-view");
+    const mainApp = document.getElementById("main-arena-app");
+    if (landingView) {
+        landingView.classList.add("hidden");
+        landingView.style.display = "none";
+    }
+    if (mainApp) {
+        mainApp.classList.remove("hidden");
+        mainApp.style.display = "block";
+    }
+    if (window.heroWaveEngine && typeof window.heroWaveEngine.pause === 'function') {
+        window.heroWaveEngine.pause();
+    }
+    const bottomDock = document.getElementById("mobile-bottom-dock");
+    if (bottomDock) bottomDock.style.display = "";
+    const floatingFeedback = document.getElementById("btn-floating-feedback");
+    if (floatingFeedback) floatingFeedback.style.display = "";
+    closeAnyOpenModal();
+    if (typeof updateHeaderProfile === 'function') {
+        updateHeaderProfile();
+    }
+    if (typeof window.scrollTo === 'function') {
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 }
+window.enterPublicBrowseMode = enterPublicBrowseMode;
 
 function switchLandingAuth(view = 'login', pushHistory = true) {
     if (typeof playCyberSound === 'function') playCyberSound('click');
@@ -1507,11 +1616,44 @@ function switchLandingAuth(view = 'login', pushHistory = true) {
 // Strict Password Verification • Anti-Brute Force • Zero Mock Backdoors
 // ==========================================
 
+function setAuthInlineStatus(message, tone = 'info') {
+    const box = document.getElementById("auth-inline-status");
+    if (!box) return;
+    if (!message) {
+        box.textContent = "";
+        box.className = "hidden p-3 rounded-xl border text-xs font-medium leading-relaxed";
+        return;
+    }
+    const toneClasses = {
+        error: "bg-red-950/70 border-red-500/60 text-red-200",
+        warning: "bg-amber-950/70 border-amber-500/60 text-amber-200",
+        success: "bg-emerald-950/70 border-emerald-500/60 text-emerald-200",
+        info: "bg-cyan-950/70 border-cyan-500/60 text-cyan-200"
+    };
+    const cls = toneClasses[tone] || toneClasses.info;
+    box.className = `p-3 rounded-xl border text-xs font-medium leading-relaxed ${cls}`;
+    box.textContent = message;
+}
+
+function clearAuthInlineStatus() {
+    setAuthInlineStatus("", "info");
+}
+
+function _resetLoginSubmitLabel() {
+    const submitBtn = document.getElementById("login-submit-btn");
+    if (submitBtn) {
+        submitBtn.innerHTML = 'Sign In &bull; Enter Arena';
+    }
+}
+
 async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
+    clearAuthInlineStatus();
     u = (u || "").trim();
     p = (p || "").trim();
     if (!u || !p) {
-        showToast("Please enter your username/email and password", "error");
+        const msg = "Please enter your username/email and password.";
+        setAuthInlineStatus(msg, "error");
+        showToast(msg, "error");
         return false;
     }
 
@@ -1526,7 +1668,9 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
         const mins = Math.floor(remainingSecs / 60);
         const secs = remainingSecs % 60;
         if (typeof playCyberSound === 'function') playCyberSound('error');
-        showToast(`⛔ Account locked due to failed attempts. Retry in ${mins}m ${secs}s.`, "error");
+        const msg = `Account temporarily locked after repeated failed attempts. Retry in ${mins}m ${secs}s.`;
+        setAuthInlineStatus(msg, "error");
+        showToast(`⛔ ${msg}`, "error");
         return false;
     }
 
@@ -1535,17 +1679,22 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
         localStorage.setItem(attemptsKey, attempts.toString());
         if (attempts >= 5) {
             localStorage.setItem(lockoutKey, (now + 15 * 60 * 1000).toString());
-            showToast("⛔ Maximum failed attempts reached. Account locked for 15 minutes.", "error");
+            const lockMsg = "Maximum failed attempts reached. Account locked for 15 minutes.";
+            setAuthInlineStatus(lockMsg, "error");
+            showToast(`⛔ ${lockMsg}`, "error");
         } else {
-            showToast(customMsg || `❌ Incorrect password. ${5 - attempts} attempts remaining before temporary lockout.`, "error");
+            const cleanCustom = (customMsg || "").replace(/^❌\s*/, "");
+            const errMsg = cleanCustom || `Incorrect credentials. ${5 - attempts} attempts remaining before temporary lockout.`;
+            setAuthInlineStatus(errMsg, "error");
+            showToast(`❌ ${errMsg}`, "error");
         }
         if (typeof playCyberSound === 'function') playCyberSound('error');
     };
 
     // 1. If backend API is reachable, authenticate strictly via backend Argon2id/PBKDF2
-    let backendProcessed = false;
+    let res;
     try {
-        const res = await fetch("/api/auth/login", {
+        res = await fetch("/api/auth/login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -1555,135 +1704,176 @@ async function performUnifiedLogin(u, p, c2fa = "", rememberMe = true) {
                 challenge_id: c2fa ? (window._current2FAChallengeId || null) : null
             })
         });
-
-        // 429 Rate Limit
-        if (res.status === 429) {
-            const data = await res.json().catch(() => ({}));
-            if (typeof playCyberSound === 'function') playCyberSound('error');
-            showToast(`⛔ ${data.detail || "Too many failed attempts. Account locked for 15 minutes."}`, "error");
-            return false;
-        }
-
-        // 401 / 400 Invalid Credentials - STOP IMMEDIATELY! Do NOT fall through to client fallback!
-        if (res.status === 401 || res.status === 400) {
-            const data = await res.json().catch(() => ({}));
-            if (data.status === "VERIFICATION_REQUIRED") {
-                if (typeof playCyberSound === 'function') playCyberSound('error');
-                showToast("📬 " + data.message, "warning");
-                openAccountVerificationModal(data.email || u, "");
-                return false;
-            }
-            recordFailedAttempt(data.detail || "❌ Invalid credentials. Access denied.");
-            return false;
-        }
-
-        const contentType = res.headers.get("content-type") || "";
-        if (res.ok && contentType.includes("application/json")) {
-            backendProcessed = true;
-            const data = await res.json();
-
-            if (data.status === "VERIFICATION_REQUIRED") {
-                if (typeof playCyberSound === 'function') playCyberSound('warning');
-                showToast("📬 " + (data.message || "Account pending verification. Please validate your OTP."), "info");
-                openAccountVerificationModal(data.email || u, "");
-                return false;
-            }
-
-            if (data.status === "2FA_REQUIRED") {
-                window._current2FALoginUserId = data.user_id || "";
-                window._current2FALoginIdentifier = data.identifier || data.email || u;
-                window._current2FAMethod = data.method || "OTP";
-                window._current2FAChallengeId = data.challenge_id || null;
-
-                const landingBox = document.getElementById("landing-login-2fa-container");
-                if (landingBox) landingBox.classList.remove("hidden");
-                const modalBox = document.getElementById("login-2fa-container");
-                if (modalBox) modalBox.classList.remove("hidden");
-
-                const labelEl = document.getElementById("login-2fa-label");
-                const inputEl = document.getElementById("login-2fa-code");
-                const resendBtn = document.getElementById("btn-resend-login-2fa");
-                const landingLabelEl = document.getElementById("landing-login-2fa-label");
-                const landingInputEl = document.getElementById("landing-login-2fa-code");
-                const landingResendBtn = document.getElementById("btn-resend-landing-2fa");
-                const demoChip = document.getElementById("login-2fa-demo-chip");
-
-                if (data.method === "OTP") {
-                    const otpLabelHtml = `<i class="fa-solid fa-mobile-screen text-cyan-400"></i> SMS / Email 2FA Security OTP`;
-                    if (labelEl) labelEl.innerHTML = otpLabelHtml;
-                    if (landingLabelEl) landingLabelEl.innerHTML = otpLabelHtml;
-                    if (inputEl) inputEl.placeholder = "Enter 6-digit OTP code";
-                    if (landingInputEl) landingInputEl.placeholder = "Enter 6-digit OTP code";
-                    if (resendBtn) resendBtn.classList.remove("hidden");
-                    if (landingResendBtn) landingResendBtn.classList.remove("hidden");
-                    showToast(data.message || "Enter the 6-digit security OTP sent to your contact", "info");
-                } else {
-                    const totpLabelHtml = `<i class="fa-solid fa-shield-halved text-cyan-400"></i> Google Authenticator (TOTP)`;
-                    if (labelEl) labelEl.innerHTML = totpLabelHtml;
-                    if (landingLabelEl) landingLabelEl.innerHTML = totpLabelHtml;
-                    if (inputEl) inputEl.placeholder = "Enter 6-digit app code";
-                    if (landingInputEl) landingInputEl.placeholder = "000000 or backup code";
-                    if (resendBtn) resendBtn.classList.add("hidden");
-                    if (landingResendBtn) landingResendBtn.classList.add("hidden");
-                    showToast("Enter your 6-digit Authenticator code", "info");
-                }
-
-                if (demoChip) {
-                    demoChip.classList.add("hidden");
-                }
-
-                const modalEl = document.getElementById("modal-login");
-                const isModalOpen = modalEl && !modalEl.classList.contains("hidden");
-                const focusTarget = isModalOpen ? (inputEl || landingInputEl) : (landingInputEl || inputEl);
-                if (focusTarget) focusTarget.focus();
-                return false;
-            }
-
-            if (data.user) {
-                window._current2FAChallengeId = null;
-                localStorage.removeItem(lockoutKey);
-                localStorage.removeItem(attemptsKey);
-                state.token = data.token;
-                state.user = data.user;
-                if (data.user.wallet_balance !== undefined && data.user.wallet_balance !== null) {
-                    state.walletBalance = Number(data.user.wallet_balance);
-                    state.walletBalanceStatus = 'verified';
-                } else {
-                    state.walletBalance = null;
-                    state.walletBalanceStatus = 'unavailable';
-                }
-                if (data.user.nexus_coins !== undefined && data.user.nexus_coins !== null) {
-                    state.nexusCoins = Number(data.user.nexus_coins);
-                    state.nexusCoinsStatus = 'verified';
-                } else {
-                    state.nexusCoins = null;
-                    state.nexusCoinsStatus = 'unavailable';
-                }
-                saveUserAuthSession(data.user, data.token, rememberMe, u);
-                enterArenaApp(true);
-                closeModal("modal-login");
-                if (typeof playCyberSound === 'function') playCyberSound('success');
-                updateHeaderProfile();
-                populateGamerAccountInfo();
-                loadTransactions();
-                showToast(`🎮 Welcome back, ${data.user.username}!`, "success");
-                fetchFreshUserProfile();
-                return true;
-            }
-        }
     } catch (apiErr) {
         console.warn("[Auth] Backend authentication service unreachable:", apiErr);
         if (typeof playCyberSound === 'function') playCyberSound('error');
-        showToast("❌ Authentication service unavailable. Please check your connection and try again.", "error");
+        const msg = "Authentication service unavailable. Please check your connection and try again.";
+        setAuthInlineStatus(msg, "error");
+        showToast(`❌ ${msg}`, "error");
         return false;
     }
 
-    if (!backendProcessed) {
+    // 429 Rate Limit
+    if (res.status === 429) {
+        const data = await res.json().catch(() => ({}));
         if (typeof playCyberSound === 'function') playCyberSound('error');
-        showToast("❌ Authentication service unavailable. Please check your connection and try again.", "error");
+        const msg = data.detail || "Too many failed attempts. Account locked for 15 minutes.";
+        setAuthInlineStatus(msg, "error");
+        showToast(`⛔ ${msg}`, "error");
         return false;
     }
 
+    // 401 / 400 Invalid Credentials or Invalid 2FA - STOP IMMEDIATELY!
+    if (res.status === 401 || res.status === 400) {
+        const data = await res.json().catch(() => ({}));
+        if (data.status === "VERIFICATION_REQUIRED") {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            setAuthInlineStatus(data.message || "Account verification required before sign in.", "warning");
+            showToast("📬 " + data.message, "warning");
+            openAccountVerificationModal(data.email || u, "");
+            return false;
+        }
+        recordFailedAttempt(data.detail || "Invalid credentials. Access denied.");
+        return false;
+    }
+
+    // Handle 403 (suspended/banned), 502 (2FA OTP delivery unconfigured/failed), 503 (DB/service unavailable), 422/500 honestly
+    if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        const fallbackMsg = res.status === 403
+            ? "Account access is restricted or suspended."
+            : res.status === 502
+                ? "Two-factor verification delivery failed on server. Check SMS/Email provider or recovery key."
+                : res.status === 503
+                    ? "Authentication database or service is currently unavailable (HTTP 503)."
+                    : `Authentication failed (HTTP ${res.status}).`;
+        const errDetail = data.detail || data.message || fallbackMsg;
+        setAuthInlineStatus(errDetail, "error");
+        showToast(`❌ ${errDetail}`, "error");
+        return false;
+    }
+
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        const msg = "Authentication service returned an unexpected non-JSON response.";
+        setAuthInlineStatus(msg, "error");
+        showToast(`❌ ${msg}`, "error");
+        return false;
+    }
+
+    let data;
+    try {
+        data = await res.json();
+    } catch (jsonErr) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        const msg = "Authentication response could not be parsed.";
+        setAuthInlineStatus(msg, "error");
+        showToast(`❌ ${msg}`, "error");
+        return false;
+    }
+
+    if (data.status === "VERIFICATION_REQUIRED") {
+        if (typeof playCyberSound === 'function') playCyberSound('warning');
+        const msg = data.message || "Account pending verification. Please validate your OTP.";
+        setAuthInlineStatus(msg, "warning");
+        showToast("📬 " + msg, "info");
+        openAccountVerificationModal(data.email || u, "");
+        return false;
+    }
+
+    if (data.status === "2FA_REQUIRED") {
+        window._current2FALoginUserId = data.user_id || "";
+        window._current2FALoginIdentifier = data.identifier || data.email || u;
+        window._current2FAMethod = data.method || "OTP";
+        window._current2FAChallengeId = data.challenge_id || null;
+
+        const landingBox = document.getElementById("landing-login-2fa-container");
+        if (landingBox) landingBox.classList.remove("hidden");
+        const modalBox = document.getElementById("login-2fa-container");
+        if (modalBox) modalBox.classList.remove("hidden");
+
+        const submitBtn = document.getElementById("login-submit-btn");
+        if (submitBtn) {
+            submitBtn.innerHTML = 'Verify 2FA &bull; Sign In';
+        }
+
+        const labelEl = document.getElementById("login-2fa-label");
+        const inputEl = document.getElementById("login-2fa-code");
+        const resendBtn = document.getElementById("btn-resend-login-2fa");
+        const landingLabelEl = document.getElementById("landing-login-2fa-label");
+        const landingInputEl = document.getElementById("landing-login-2fa-code");
+        const landingResendBtn = document.getElementById("btn-resend-landing-2fa");
+        const demoChip = document.getElementById("login-2fa-demo-chip");
+
+        if (data.method === "OTP") {
+            const otpLabelHtml = `<i class="fa-solid fa-mobile-screen text-cyan-400"></i> SMS / Email 2FA Security OTP`;
+            if (labelEl) labelEl.innerHTML = otpLabelHtml;
+            if (landingLabelEl) landingLabelEl.innerHTML = otpLabelHtml;
+            if (inputEl) inputEl.placeholder = "Enter 6-digit OTP code";
+            if (landingInputEl) landingInputEl.placeholder = "Enter 6-digit OTP code";
+            if (resendBtn) resendBtn.classList.remove("hidden");
+            if (landingResendBtn) landingResendBtn.classList.remove("hidden");
+            const msg = data.message || "Two-Factor Authentication required: enter the 6-digit security OTP sent to your registered contact.";
+            setAuthInlineStatus(msg, "info");
+            showToast(msg, "info");
+        } else {
+            const totpLabelHtml = `<i class="fa-solid fa-shield-halved text-cyan-400"></i> Authenticator App (TOTP)`;
+            if (labelEl) labelEl.innerHTML = totpLabelHtml;
+            if (landingLabelEl) landingLabelEl.innerHTML = totpLabelHtml;
+            if (inputEl) inputEl.placeholder = "Enter 6-digit app code or recovery key";
+            if (landingInputEl) landingInputEl.placeholder = "000000 or backup code";
+            if (resendBtn) resendBtn.classList.add("hidden");
+            if (landingResendBtn) landingResendBtn.classList.add("hidden");
+            const msg = "Two-Factor Authentication required: enter your 6-digit Authenticator code (or emergency recovery key) below and submit again.";
+            setAuthInlineStatus(msg, "info");
+            showToast("Enter your 6-digit Authenticator code", "info");
+        }
+
+        if (demoChip) {
+            demoChip.classList.add("hidden");
+        }
+
+        const modalEl = document.getElementById("modal-login");
+        const isModalOpen = modalEl && !modalEl.classList.contains("hidden");
+        const focusTarget = isModalOpen ? (inputEl || landingInputEl) : (landingInputEl || inputEl);
+        if (focusTarget) {
+            if (modalBox && typeof modalBox.scrollIntoView === 'function') {
+                modalBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+            focusTarget.focus();
+        }
+        return false;
+    }
+
+    if (data.status === "SUCCESS" && isValidAuthToken(data.token) && data.user) {
+        clearAuthInlineStatus();
+        _resetLoginSubmitLabel();
+        if (typeof clearSensitive2FAState === 'function') {
+            clearSensitive2FAState();
+        } else {
+            window._current2FAChallengeId = null;
+        }
+        localStorage.removeItem(lockoutKey);
+        localStorage.removeItem(attemptsKey);
+        state.token = data.token.trim();
+        state.user = data.user;
+        applyAuthWalletBalanceState(data);
+        saveUserAuthSession(data.user, data.token, rememberMe, u);
+        enterArenaApp(true);
+        closeModal("modal-login");
+        if (typeof playCyberSound === 'function') playCyberSound('success');
+        updateHeaderProfile();
+        populateGamerAccountInfo();
+        loadTransactions();
+        showToast(`🎮 Welcome back, ${data.user.username}!`, "success");
+        fetchFreshUserProfile();
+        return true;
+    }
+
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast(`❌ ${data.detail || data.message || "Authentication response missing verified session token."}`, "error");
     return false;
 }
 window.performUnifiedLogin = performUnifiedLogin;
@@ -1703,43 +1893,123 @@ async function handleLandingLogin(e) {
     return await performUnifiedLogin(u, p, c2fa, rememberMe);
 }
 
-function handleLandingPlayAsGuest() {
+function applyAuthWalletBalanceState(payload) {
+    const userObj = payload && payload.user ? payload.user : payload;
+    const walletObj = payload && payload.wallet ? payload.wallet : null;
+    const rawBal = (walletObj && walletObj.balance !== undefined && walletObj.balance !== null)
+        ? walletObj.balance
+        : (userObj && userObj.wallet_balance !== undefined && userObj.wallet_balance !== null ? userObj.wallet_balance : null);
+
+    if (rawBal !== null && !isNaN(Number(rawBal))) {
+        state.walletBalance = Number(rawBal);
+        state.walletBalanceStatus = 'verified';
+        if (userObj && (userObj.wallet_balance === undefined || userObj.wallet_balance === null)) {
+            userObj.wallet_balance = state.walletBalance;
+        }
+    } else {
+        state.walletBalance = null;
+        state.walletBalanceStatus = 'unavailable';
+    }
+
+    const rawCoins = (userObj && userObj.nexus_coins !== undefined && userObj.nexus_coins !== null)
+        ? userObj.nexus_coins
+        : (walletObj && walletObj.nexus_coins !== undefined && walletObj.nexus_coins !== null ? walletObj.nexus_coins : null);
+
+    if (rawCoins !== null && !isNaN(Number(rawCoins))) {
+        state.nexusCoins = Number(rawCoins);
+        state.nexusCoinsStatus = 'verified';
+    } else {
+        state.nexusCoins = null;
+        state.nexusCoinsStatus = 'unavailable';
+    }
+}
+
+function extractHttpErrorMessage(res, data, statusMessages = {}, fallback = "Request failed. Please try again.") {
+    const detail = data && (typeof data.detail === "string"
+        ? data.detail
+        : (data.detail && (data.detail.message || data.detail.detail))) || (data && data.message) || "";
+    if (res && res.status && statusMessages[res.status]) {
+        return detail ? `${statusMessages[res.status]} (${detail})` : statusMessages[res.status];
+    }
+    if (res && res.status >= 500 && statusMessages["5xx"]) {
+        return detail || statusMessages["5xx"];
+    }
+    return detail || fallback;
+}
+
+let _guestPassInFlight = false;
+async function activateGuestPassSession({ fromModal = false } = {}) {
     if (typeof playCyberSound === 'function') playCyberSound('click');
-    const randomTag = Math.floor(1000 + Math.random() * 9000);
-    const guestUsername = `Guest_${randomTag}`;
-    const guestId = `guest_${Date.now()}_${randomTag}`;
+    if (_guestPassInFlight) return null;
+    _guestPassInFlight = true;
 
-    const guestUser = {
-        id: guestId,
-        username: guestUsername,
-        email: `${guestUsername.toLowerCase()}@guest.nexusarena.gg`,
-        phone: "+91 9000000000",
-        role: "GUEST",
-        is_guest: true,
-        wallet_balance: 0.00,
-        nexus_coins: 0,
-        elo_rating: 1000,
-        rank_tier: "BRONZE_RECRUIT",
-        daily_streak: 1,
-        referral_code: `GUEST_${randomTag}`,
-        avatar_url: `https://api.dicebear.com/7.x/bottts/svg?seed=${guestUsername}`,
-        created_at: new Date().toISOString()
-    };
+    try {
+        const res = await fetch("/api/auth/guest", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" }
+        });
+        const guestData = await res.json().catch(() => ({}));
+        const hasValidSession = res.ok
+            && guestData
+            && guestData.status === "SUCCESS"
+            && guestData.user
+            && isValidAuthToken(guestData.token);
 
-    state.user = guestUser;
-    state.walletBalance = 0.00;
-    state.nexusCoins = 0;
-    state.walletBalanceStatus = 'verified';
-    state.nexusCoinsStatus = 'verified';
-    state.dailyStreak = 1;
-    state.referralCode = guestUser.referral_code;
+        if (!hasValidSession) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            const errMsg = extractHttpErrorMessage(
+                res,
+                guestData,
+                {
+                    401: "Guest Pass authorization rejected.",
+                    403: "Guest Pass access denied.",
+                    "5xx": "Guest Pass service is temporarily unavailable."
+                },
+                "Unable to activate Guest Pass. Please try again."
+            );
+            showToast(`❌ ${errMsg}`, "error");
+            return null;
+        }
 
-    localStorage.setItem("nexus_user", JSON.stringify(guestUser));
-    sessionStorage.setItem("nexus_active_session", "true");
+        const guestUser = {
+            ...guestData.user,
+            role: guestData.user.role || "GUEST",
+            is_guest: true
+        };
 
-    enterArenaApp();
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`⚡ Guest Pass Activated: Welcome ${guestUsername}!`, "success");
+        applyAuthWalletBalanceState({ ...guestData, user: guestUser });
+        state.dailyStreak = guestUser.daily_streak || 1;
+        state.referralCode = guestUser.referral_code || "";
+        saveUserAuthSession(guestUser, guestData.token, true, guestUser.username || "");
+
+        if (fromModal) {
+            const loginModal = document.getElementById("modal-login");
+            if (loginModal) {
+                delete loginModal.dataset.gatekeeper;
+                const closeBtn = document.getElementById("modal-login-close-btn");
+                if (closeBtn) closeBtn.style.display = "";
+            }
+            closeModal("modal-login");
+        }
+
+        enterArenaApp();
+        if (typeof playCyberSound === 'function') playCyberSound('success');
+        showToast(`⚡ Guest Pass Activated: Welcome ${guestUser.username || "Guest"}!`, "success");
+        if (fromModal && typeof switchTab === 'function') {
+            switchTab('tournaments');
+        }
+        return guestUser;
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Network error activating Guest Pass. Please check your connection and try again.", "error");
+        return null;
+    } finally {
+        _guestPassInFlight = false;
+    }
+}
+
+async function handleLandingPlayAsGuest() {
+    return await activateGuestPassSession({ fromModal: false });
 }
 
 async function handleLandingRegister(e) {
@@ -1756,8 +2026,8 @@ async function handleLandingRegister(e) {
         return;
     }
 
-    if (pass.length < 8) {
-        showToast("Password must be at least 8 characters long.", "error");
+    if (pass.length < 6) {
+        showToast("Password must be at least 6 characters long.", "error");
         return;
     }
 
@@ -1782,24 +2052,12 @@ async function handleLandingRegister(e) {
             if (regData.status === "SUCCESS" && regData.user) {
                 state.token = regData.token;
                 state.user = regData.user;
-                if (regData.user.wallet_balance !== undefined && regData.user.wallet_balance !== null) {
-                    state.walletBalance = Number(regData.user.wallet_balance);
-                    state.walletBalanceStatus = 'verified';
-                } else {
-                    state.walletBalance = null;
-                    state.walletBalanceStatus = 'unavailable';
-                }
-                if (regData.user.nexus_coins !== undefined && regData.user.nexus_coins !== null) {
-                    state.nexusCoins = Number(regData.user.nexus_coins);
-                    state.nexusCoinsStatus = 'verified';
-                } else {
-                    state.nexusCoins = null;
-                    state.nexusCoinsStatus = 'unavailable';
-                }
+                applyAuthWalletBalanceState(regData);
                 saveUserAuthSession(regData.user, regData.token, true, username);
                 enterArenaApp(true);
                 if (typeof playCyberSound === 'function') playCyberSound('success');
                 updateHeaderProfile();
+                populateGamerAccountInfo();
                 loadTransactions();
                 showToast(`🎉 Registration Successful! Welcome ${username}!`, "success");
                 return;
@@ -1931,33 +2189,44 @@ function updateHeaderProfile() {
         if (accountGuestCard) accountGuestCard.classList.add("hidden");
         if (drawerLinkAccountBtn) drawerLinkAccountBtn.classList.add("hidden");
 
+        const headerVaultPill = document.getElementById("header-vault-pill");
+        const headerCoinsPill = document.getElementById("header-coins-pill");
+        const headerBadgeWrap = document.getElementById("header-user-badge-wrap");
+        const headerRegisterBtn = document.getElementById("header-register-btn");
+        const heroSigninBtn = document.getElementById("hero-signin-btn");
+        if (headerVaultPill) headerVaultPill.style.display = "none";
+        if (headerCoinsPill) headerCoinsPill.style.display = "none";
+        if (headerBadgeWrap) headerBadgeWrap.style.display = "none";
+        if (headerRegisterBtn) headerRegisterBtn.style.display = "";
+        if (heroSigninBtn) heroSigninBtn.style.display = "";
+
         if (headerWallet) headerWallet.innerText = "—";
-        if (drawerWallet) drawerWallet.innerText = "—";
-        if (modalWallet) modalWallet.innerText = "—";
+        if (drawerWallet) drawerWallet.innerText = "Disabled";
+        if (modalWallet) modalWallet.innerText = "Disabled";
         if (coinEl) coinEl.innerText = "—";
         if (drawerCoinEl) drawerCoinEl.innerText = "—";
-        if (streakBadge) streakBadge.innerText = "Guest";
+        if (streakBadge) streakBadge.innerText = "Visitor";
         if (refCodeEl) refCodeEl.innerText = "SIGN_IN_FIRST";
         if (avatarEl) avatarEl.src = "https://api.dicebear.com/7.x/bottts/svg?seed=nexus_player";
         if (drawerAvatarEl) drawerAvatarEl.src = "https://api.dicebear.com/7.x/bottts/svg?seed=nexus_player";
-        if (nameEl) nameEl.innerText = "Guest Gamer";
-        if (drawerNameEl) drawerNameEl.innerText = "Guest Gamer";
+        if (nameEl) nameEl.innerText = "Public Visitor";
+        if (drawerNameEl) drawerNameEl.innerText = "Public Visitor";
         if (drawerAvatarBottomEl) drawerAvatarBottomEl.src = "https://api.dicebear.com/7.x/bottts/svg?seed=nexus_player";
-        if (drawerNameBottomEl) drawerNameBottomEl.innerText = "Guest Gamer";
-        if (drawerRoleBottomEl) drawerRoleBottomEl.innerText = "GUEST PASS";
+        if (drawerNameBottomEl) drawerNameBottomEl.innerText = "Public Visitor";
+        if (drawerRoleBottomEl) drawerRoleBottomEl.innerText = "BROWSE MODE";
 
         const guestDefaultAvatar = "https://api.dicebear.com/7.x/bottts/svg?seed=nexus_player";
         if (sidebarAvatar) sidebarAvatar.src = guestDefaultAvatar;
-        if (sidebarName) sidebarName.innerText = "Guest Gamer";
-        if (sidebarRole) sidebarRole.innerText = "GUEST PASS";
+        if (sidebarName) sidebarName.innerText = "Public Visitor";
+        if (sidebarRole) sidebarRole.innerText = "BROWSE MODE";
         const sbTooltipNameGuest = document.getElementById("sidebar-tooltip-user-name");
         const sbTooltipRoleGuest = document.getElementById("sidebar-tooltip-user-role");
-        if (sbTooltipNameGuest) sbTooltipNameGuest.innerText = "Guest Gamer";
-        if (sbTooltipRoleGuest) sbTooltipRoleGuest.innerText = "GUEST PASS";
+        if (sbTooltipNameGuest) sbTooltipNameGuest.innerText = "Public Visitor";
+        if (sbTooltipRoleGuest) sbTooltipRoleGuest.innerText = "BROWSE MODE";
 
         if (mobileAvatar) mobileAvatar.src = guestDefaultAvatar;
-        if (mobileName) mobileName.innerText = "Guest Gamer";
-        if (mobileRole) mobileRole.innerText = "GUEST PASS";
+        if (mobileName) mobileName.innerText = "Public Visitor";
+        if (mobileRole) mobileRole.innerText = "BROWSE MODE";
 
         const signinIconHtml = `<i class="fa-solid fa-right-to-bracket text-sm"></i><span class="logout-tooltip">Sign In</span>`;
         if (sidebarLogoutBtn) {
@@ -1977,29 +2246,29 @@ function updateHeaderProfile() {
         }
 
         if (accAvatar) accAvatar.src = "https://api.dicebear.com/7.x/bottts/svg?seed=nexus_player";
-        if (accUser) accUser.innerText = "Guest Gamer";
-        if (accRole) accRole.innerText = "GUEST PASS";
-        if (accEmail) accEmail.innerText = "Not Connected";
-        if (accPhone) accPhone.innerText = "Not Verified";
-        if (accUid) accUid.innerText = "NX-GUEST";
+        if (accUser) accUser.innerText = "Public Visitor";
+        if (accRole) accRole.innerText = "BROWSE MODE";
+        if (accEmail) accEmail.innerText = "Sign in to link account";
+        if (accPhone) accPhone.innerText = "Sign in required";
+        if (accUid) accUid.innerText = "VISITOR";
         if (accRef) accRef.innerText = "SIGN_IN_FIRST";
-        if (accVaultBalance) accVaultBalance.innerText = "Login required";
-        if (accCoinBalance) accCoinBalance.innerText = "Login required";
+        if (accVaultBalance) accVaultBalance.innerText = "Monetary Transactions Disabled";
+        if (accCoinBalance) accCoinBalance.innerText = "Sign in required";
 
         if (statusBadges) {
             statusBadges.innerHTML = `
                 <span class="px-1.5 py-0.2 rounded text-[9px] font-black uppercase bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 flex items-center gap-1 font-mono">
-                    <i class="fa-solid fa-user text-cyan-400 text-[8px]"></i> GUEST
+                    <i class="fa-solid fa-eye text-cyan-400 text-[8px]"></i> BROWSE
                 </span>
             `;
         }
         if (drawerStatusBadges) {
             drawerStatusBadges.innerHTML = `
                 <span class="px-2 py-0.5 rounded text-[9px] font-black uppercase bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 flex items-center gap-1 font-mono">
-                    <i class="fa-solid fa-user text-cyan-400 text-[8px]"></i> GUEST
+                    <i class="fa-solid fa-eye text-cyan-400 text-[8px]"></i> PUBLIC BROWSE
                 </span>
                 <span class="px-2 py-0.5 rounded text-[9px] font-black uppercase bg-amber-500/20 text-amber-400 border border-amber-500/40 flex items-center gap-1 font-mono">
-                    <i class="fa-solid fa-key text-[8px]"></i> SIGN IN
+                    <i class="fa-solid fa-key text-[8px]"></i> SIGN IN TO PLAY
                 </span>
             `;
         }
@@ -2026,9 +2295,9 @@ function updateHeaderProfile() {
         }
         if (loginBtn) {
             loginBtn.style.display = "flex";
-            loginBtn.innerHTML = `<i class="fa-solid fa-right-to-bracket text-xs"></i> <span class="hidden sm:inline">LOGIN</span>`;
+            loginBtn.innerHTML = `<i class="fa-solid fa-right-to-bracket text-xs"></i> <span>SIGN IN</span>`;
             loginBtn.onclick = openLoginModal;
-            loginBtn.className = "flex items-center gap-1 bg-gradient-to-r from-cyan-500 to-blue-600 text-black px-2.5 py-1.5 sm:px-3 sm:py-1.5 rounded-xl text-xs font-black hover:brightness-110 transition-all glow-cyan cursor-pointer flex-shrink-0";
+            loginBtn.className = "flex items-center gap-1 bg-gradient-to-r from-cyan-500 to-blue-600 text-black px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-xl text-xs font-black hover:brightness-110 transition-all glow-cyan cursor-pointer shrink-0";
         }
         if (drawerLoginBtn) {
             drawerLoginBtn.style.display = "flex";
@@ -2156,7 +2425,7 @@ function updateHeaderProfile() {
                     <i class="fa-solid fa-gamepad text-amber-400 text-[8px]"></i> GUEST PASS
                 </span>
                 <span class="px-2 py-0.5 rounded text-[9px] font-black uppercase bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 flex items-center gap-1 font-mono">
-                    <i class="fa-solid fa-bolt text-[8px]"></i> 500 COINS
+                    <i class="fa-solid fa-eye text-[8px]"></i> PREVIEW ACCESS
                 </span>
             `;
         }
@@ -2207,6 +2476,17 @@ function updateHeaderProfile() {
                 </span>
             `;
         }
+
+        const headerVaultPillAuth = document.getElementById("header-vault-pill");
+        const headerCoinsPillAuth = document.getElementById("header-coins-pill");
+        const headerBadgeWrapAuth = document.getElementById("header-user-badge-wrap");
+        const headerRegisterBtnAuth = document.getElementById("header-register-btn");
+        const heroSigninBtnAuth = document.getElementById("hero-signin-btn");
+        if (headerVaultPillAuth) headerVaultPillAuth.style.display = "";
+        if (headerCoinsPillAuth) headerCoinsPillAuth.style.display = "";
+        if (headerBadgeWrapAuth) headerBadgeWrapAuth.style.display = "";
+        if (headerRegisterBtnAuth) headerRegisterBtnAuth.style.display = "none";
+        if (heroSigninBtnAuth) heroSigninBtnAuth.style.display = "none";
 
         if (adminBtn) adminBtn.style.display = isAdmin ? "flex" : "none";
         if (drawerAdminBtn) drawerAdminBtn.style.display = isAdmin ? "flex" : "none";
@@ -2555,14 +2835,14 @@ function switchTab(tabId, pushHistory = true) {
 
     // 3. Desktop Nav highlight (if present)
     document.querySelectorAll('.nav-btn').forEach(btn => {
-        btn.className = 'nav-btn px-4 py-2 rounded-full text-sm font-bold transition-all duration-300 text-gray-400 hover:text-white hover:bg-cyber-dark/60';
+        btn.className = 'nav-btn px-3 py-1.5 rounded-xl text-xs font-rajdhani font-bold uppercase tracking-wider transition-all text-gray-300 hover:text-white hover:bg-cyber-card/70 cursor-pointer whitespace-nowrap';
     });
     const activeNav = document.getElementById('nav-' + tabId);
     if (activeNav) {
         if (tabId === 'quests') {
-            activeNav.className = 'nav-btn px-4 py-2 rounded-full text-sm font-bold transition-all duration-300 bg-amber-500/20 text-amber-400 border border-amber-500/40 glow-gold';
+            activeNav.className = 'nav-btn px-3 py-1.5 rounded-xl text-xs font-rajdhani font-bold uppercase tracking-wider transition-all bg-amber-500/20 text-amber-400 border border-amber-500/40 cursor-pointer whitespace-nowrap';
         } else {
-            activeNav.className = 'nav-btn px-4 py-2 rounded-full text-sm font-bold transition-all duration-300 bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 glow-cyan';
+            activeNav.className = 'nav-btn px-3 py-1.5 rounded-xl text-xs font-rajdhani font-bold uppercase tracking-wider transition-all bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 cursor-pointer whitespace-nowrap';
         }
     }
 
@@ -2658,7 +2938,9 @@ function switchTab(tabId, pushHistory = true) {
         switchAdminTab(currentAdminTab || 'overview');
     }
 
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 }
 
 function scrollToTournaments() {
@@ -2796,28 +3078,30 @@ function renderTournaments(filter = 'all', searchQuery = '') {
         const card = document.createElement('div');
         card.className = 'animated-border-card tactical-cut flex flex-col group';
         
-        const prizeDisplay = `₹${Math.round(t.prize_pool).toLocaleString('en-IN')}`;
+        const prizeNum = Number(t.prize_pool || 0);
+        const prizeDisplay = prizeNum > 0 ? `₹${Math.round(prizeNum).toLocaleString('en-IN')}` : 'Glory / Practice';
         const feeCash = t.entry_fee > 0 ? `₹${Math.round(t.entry_fee).toLocaleString('en-IN')}` : 'Free';
-        const feeCoin = t.coin_entry_fee ? `${t.coin_entry_fee} Coins` : '500 Coins';
+        const feeCoin = t.coin_entry_fee ? `${t.coin_entry_fee} Coins` : 'Unavailable';
         const feeDisplay = t.entry_fee > 0 ? `${feeCash} <span class="text-gray-400 font-normal">or</span> <span class="text-amber-400">🪙 ${feeCoin}</span>` : 'Free Entry';
         const isActive = t.status === 'IN_PROGRESS' || t.status === 'Active';
 
-        const filledCount = t.participants_count || 6;
-        const maxSlots = t.max_participants || 8;
-        const progressPct = Math.min(Math.round((filledCount / maxSlots) * 100), 100);
-        const urgencyTag = t.urgency_tag || (progressPct >= 75 ? '🔥 FILLING FAST' : '⚡ DAILY CUP');
+        const filledCount = Number(t.participants_count || 0);
+        const maxSlots = Number(t.max_participants || 8);
+        const progressPct = maxSlots > 0 ? Math.min(Math.round((filledCount / maxSlots) * 100), 100) : 0;
+        const urgencyTag = t.urgency_tag || (progressPct >= 75 ? '🔥 FILLING FAST' : '⚡ OPEN CUP');
 
         const hype = t.hype || { hype_score: 50, badge_text: '📈 RISING TREND', badge_color: '#9945ff' };
         const hypeBadge = `<span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1 whitespace-nowrap" style="background: ${hype.badge_color}22; color: ${hype.badge_color}; border: 1px solid ${hype.badge_color}55;"><span class="w-1.5 h-1.5 rounded-full" style="background-color: ${hype.badge_color};"></span>${hype.badge_text} &bull; ${hype.hype_score}%</span>`;
         const isTeaser = !!t.is_teaser || t.lifecycle_state === 'TEASER';
+        const joinLabel = state.user ? 'Join Arena' : 'Sign In to Join';
 
         const actionBtn = isTeaser ? `
             <button onclick="expressInterest('${t.id}')" id="interest-btn-${t.id}" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-500 to-violet-600 text-white font-black text-xs hover:brightness-110 transition-all glow-pink btn-sweep flex items-center gap-1.5" title="Pre-Register / Vote Interest">
                 <i class="fa-solid fa-fire text-amber-300"></i> Interested (${t.interests_count || 0})
             </button>
         ` : `
-            <button onclick="openRegisterModal('${t.id}')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-600 text-black font-black text-xs hover:brightness-110 transition-all glow-cyan btn-sweep">
-                Join Arena
+            <button onclick="openRegisterModal('${t.id}')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-600 text-black font-black text-xs hover:brightness-110 transition-all glow-cyan btn-sweep flex items-center gap-1.5">
+                ${state.user ? '' : '<i class="fa-solid fa-lock text-[10px]"></i> '}${joinLabel}
             </button>
         `;
 
@@ -2883,6 +3167,9 @@ function renderTournaments(filter = 'all', searchQuery = '') {
         `;
         grid.appendChild(card);
     });
+    if (typeof renderLiveMatchesSchedule === 'function') {
+        renderLiveMatchesSchedule(filtered);
+    }
 }
 
 function filterTournaments(type) {
@@ -2921,8 +3208,9 @@ function openRegisterModal(tId) {
         const feeStr = fee > 0 ? `₹${Math.round(fee).toLocaleString('en-IN')}` : 'Free Entry';
         const feeEl = document.getElementById('reg-fee');
         if (feeEl) feeEl.innerText = feeStr;
+        const prizeNum = Number(t.prize_pool || 0);
         const prizeEl = document.getElementById('reg-prize');
-        if (prizeEl) prizeEl.innerText = `₹${Math.round(t.prize_pool || 100000).toLocaleString('en-IN')}`;
+        if (prizeEl) prizeEl.innerText = prizeNum > 0 ? `₹${Math.round(prizeNum).toLocaleString('en-IN')}` : 'Free Community Bracket';
 
         // Balance badges
         const cashBalEl = document.getElementById('reg-gw-cash-bal');
@@ -2951,7 +3239,7 @@ function openRegisterModal(tId) {
             else coinsAvailEl.innerText = 'Bal: Unavailable';
         }
         const coinCostEl = document.getElementById('reg-coins-cost');
-        if (coinCostEl) coinCostEl.innerText = `${t.coin_entry_fee || 500} Nexus Coins`;
+        if (coinCostEl) coinCostEl.innerText = t.coin_entry_fee ? `${t.coin_entry_fee} Nexus Coins (Locked)` : 'Disabled';
 
         // Locked QR visual: strictly local neutral SVG; never fetch external QR APIs or unverified custom_qr_url
         const qrImg = document.getElementById('reg-upi-qr-img');
@@ -3200,13 +3488,21 @@ async function submitTournamentRegistration(e) {
 }
 
 // ==========================================
-// 8.5 GAMERFLICK COIN HUB & QUESTS CONTROLLER
+// 8.5 NEXUS GAMING ARENA QUEST HUB CONTROLLER
 // ==========================================
 
 async function loadQuests() {
+    if (!state.user || state.user.is_guest) {
+        state.quests = [];
+        renderQuests();
+        return;
+    }
     try {
-        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
-        const res = await fetch("/api/quests", { headers });
+        const headers = {};
+        if (isValidAuthToken(state.token)) {
+            headers["Authorization"] = `Bearer ${state.token}`;
+        }
+        const res = await fetch("/api/quests", { headers, credentials: "same-origin" });
         if (res.ok) {
             const data = await res.json();
             state.quests = (data.quests && data.quests.length > 0) ? data.quests : [];
@@ -3226,6 +3522,21 @@ function renderQuests() {
     const container = document.getElementById("quests-container");
     if (!container) return;
     container.innerHTML = "";
+
+    if (!Array.isArray(state.quests) || state.quests.length === 0) {
+        const isAnon = !state.user || !!state.user.is_guest;
+        container.innerHTML = `
+            <div class="col-span-full bg-cyber-card/85 border border-cyber-border rounded-2xl p-6 text-center space-y-3">
+                <div class="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto text-lg">
+                    <i class="fa-solid ${isAnon ? 'fa-lock' : 'fa-calendar-check'}"></i>
+                </div>
+                <h4 class="font-orbitron font-bold text-sm text-white">${isAnon ? 'Sign In to View Daily Quests' : 'No Active Quests Scheduled'}</h4>
+                <p class="text-xs text-gray-400 max-w-md mx-auto">${isAnon ? 'Browse tournaments, leaderboards, and clips freely. Sign in to track your competitive objectives.' : 'Check back when Season 1 daily objectives open for your division.'}</p>
+                ${isAnon ? '<button type="button" onclick="openLoginModal()" class="px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-600 text-black font-black text-xs cursor-pointer">Sign In</button>' : ''}
+            </div>
+        `;
+        return;
+    }
 
     state.quests.forEach(q => {
         const card = document.createElement("div");
@@ -3279,23 +3590,26 @@ function renderQuests() {
 async function claimDailyCheckinReward() {
     playCyberSound('coin');
     const headers = { "Content-Type": "application/json" };
-    if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+    if (isValidAuthToken(state.token)) headers["Authorization"] = `Bearer ${state.token}`;
 
     try {
-        const res = await fetch("/api/coins/daily-claim", { method: "POST", headers });
-        const data = await res.json();
-        if (data.status === "SUCCESS") {
+        const res = await fetch("/api/coins/daily-claim", { method: "POST", headers, credentials: "same-origin" });
+        const contentType = res.headers.get("content-type") || "";
+        const data = contentType.includes("application/json") ? await res.json() : {};
+        if (res.ok && data.status === "SUCCESS") {
             state.nexusCoins = data.nexus_coins;
             state.dailyStreak = data.daily_streak;
             updateHeaderProfile();
             playCyberSound('success');
             showToast(data.message, 'success');
             loadQuests();
-        } else {
+        } else if (res.ok) {
             showToast(data.message || "Daily reward already claimed today!", 'info');
+        } else {
+            showToast(data.detail || data.message || "Daily check-in is currently unavailable. Please sign in or try again later.", 'error');
         }
     } catch (e) {
-        showToast("Claimed +70 Nexus Coins! Streak Day 4 🔥", 'success');
+        showToast("Unable to verify daily check-in right now. Please try again later.", 'error');
     }
 }
 
@@ -3331,6 +3645,11 @@ function copyReferralCode() {
 }
 
 async function applyFriendReferralCode() {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        if (typeof showToast === 'function') showToast("Referral feature is currently unavailable.", "warning");
+        return;
+    }
     const input = document.getElementById("input-friend-referral");
     const code = input ? input.value.trim() : "";
     if (!code) {
@@ -3349,33 +3668,38 @@ async function applyFriendReferralCode() {
         });
         const data = await res.json();
         if (res.ok) {
-            state.nexusCoins = data.nexus_coins;
-            updateHeaderProfile();
             playCyberSound('success');
-            showToast(data.message, 'success');
+            showToast(data.message || "Squad invite submitted.", 'info');
             if (input) input.value = "";
             loadQuests();
         } else {
-            showToast(data.detail || "Invalid squad referral code.", 'info');
+            showToast(data.detail || "Referral feature is currently unavailable.", 'warning');
         }
     } catch (e) {
-        showToast("Squad code applied! +150 Nexus Coins added.", 'success');
+        showToast("Referral feature is currently unavailable.", 'warning');
     }
 }
 
 async function redeemReward(rewardType) {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, 'error');
+        return;
+    }
     playCyberSound('click');
     const headers = { "Content-Type": "application/json" };
-    if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+    if (isValidAuthToken(state.token)) headers["Authorization"] = `Bearer ${state.token}`;
 
     try {
         const res = await fetch("/api/coins/redeem", {
             method: "POST",
             headers,
+            credentials: "same-origin",
             body: JSON.stringify({ reward_type: rewardType })
         });
-        const data = await res.json();
-        if (res.ok) {
+        const contentType = res.headers.get("content-type") || "";
+        const data = contentType.includes("application/json") ? await res.json() : {};
+        if (res.ok && data.status === "SUCCESS") {
             state.nexusCoins = data.nexus_coins;
             updateHeaderProfile();
             playCyberSound('success');
@@ -3384,10 +3708,10 @@ async function redeemReward(rewardType) {
             loadTransactions();
             loadQuests();
         } else {
-            showToast(data.detail || "Unable to redeem reward.", 'info');
+            showToast(data.detail || data.message || "Rewards redemption is currently unavailable.", 'error');
         }
     } catch (e) {
-        showToast("Reward redeemed successfully!", 'success');
+        showToast("Rewards redemption is currently unavailable.", 'error');
     }
 }
 
@@ -3556,7 +3880,10 @@ async function handleCreateTournament(e) {
     }
     const title = document.getElementById('new-t-title').value;
     const game = document.getElementById('new-t-game').value;
-    const prize = parseFloat(document.getElementById('new-t-prize').value);
+    const locked = typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked();
+    const prizeEl = document.getElementById('new-t-prize');
+    const prize = locked ? 0 : (parseFloat(prizeEl ? prizeEl.value : '0') || 0);
+    const entryFee = 0;
 
     const headers = { "Content-Type": "application/json" };
     if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
@@ -3568,14 +3895,14 @@ async function handleCreateTournament(e) {
             title,
             game_id: game.toLowerCase().replace(/[^a-z0-9]/g, ''),
             prize_pool: prize,
-            entry_fee: 300,
+            entry_fee: entryFee,
             max_participants: 8
         })
     });
     if (res.ok) {
         closeModal('modal-create-tournament');
         playCyberSound('success');
-        showToast(`Tournament "${title}" organized with prize escrow!`, 'success');
+        showToast(`Tournament "${title}" created!`, 'success');
         loadTournaments();
         initCurrentUser();
         loadTransactions();
@@ -3685,20 +4012,21 @@ function renderLeaderboard() {
         const row = document.createElement('tr');
         row.className = 'hover:bg-cyber-dark/60 transition-colors';
         const winRate = p.win_rate != null ? p.win_rate : (p.matches_played > 0 ? Math.round((p.matches_won / p.matches_played) * 100) : 0);
-        const earnings = p.prize_earnings != null ? `₹${Number(p.prize_earnings).toLocaleString('en-IN')}` : `₹${((p.tournaments_won || 0) * 25000).toLocaleString('en-IN')}`;
+        const titlesCount = Number(p.tournaments_won || 0);
+        const titlesLabel = `${titlesCount} ${titlesCount === 1 ? 'Title' : 'Titles'}`;
         row.innerHTML = `
             <td class="p-4 font-orbitron font-black text-cyan-400">#${index + 1}</td>
             <td class="p-4 flex items-center gap-3">
                 <img src="${p.avatar_url || ('https://api.dicebear.com/7.x/bottts/svg?seed=' + encodeURIComponent(p.username || 'player'))}" alt="${escapeHtml(p.username)}" class="w-10 h-10 rounded-xl object-cover border border-cyan-400/40">
                 <div>
                     <p class="font-extrabold text-white text-base">${escapeHtml(p.username)}</p>
-                    <p class="text-xs text-gray-400">${(p.tournaments_won || 0) > 0 ? '👑 Tournament Victor' : '🎮 Verified Competitor'}</p>
+                    <p class="text-xs text-gray-400">${titlesCount > 0 ? '👑 Tournament Victor' : '🎮 Verified Competitor'}</p>
                 </div>
             </td>
             <td class="p-4 text-gray-300 font-semibold">${p.game || p.fav_game || 'Multi-Title'}</td>
             <td class="p-4 font-mono font-bold text-cyan-400">${p.elo_rating || 1200}</td>
             <td class="p-4 font-bold text-gray-200">${winRate}%</td>
-            <td class="p-4 text-right font-orbitron font-black text-green-400 text-base">${earnings}</td>
+            <td class="p-4 text-right font-orbitron font-black text-amber-400 text-sm">🏆 ${titlesLabel}</td>
         `;
         tbody.appendChild(row);
     });
@@ -3822,33 +4150,101 @@ function likeCurrentPlayerVideo() {
 }
 
 function openUploadClipModal() {
-    playCyberSound('click');
+    if (typeof playCyberSound === 'function') playCyberSound('click');
+    if (!state.user || !isValidAuthToken(state.token)) {
+        showToast("Please sign in to upload gameplay clips.", "info");
+        if (typeof openLoginModal === 'function') openLoginModal();
+        return;
+    }
+    if (typeof isGuestUser === 'function' && isGuestUser()) {
+        showToast("Guest accounts must link a permanent Player account to upload clips.", "info");
+        if (typeof openLinkAccountModal === 'function') openLinkAccountModal();
+        return;
+    }
     openModal('modal-upload-clip');
 }
 
 async function handleUploadClip(e) {
-    e.preventDefault();
-    playCyberSound('click');
-    const title = document.getElementById('new-c-title').value;
-    const url = document.getElementById('new-c-url').value;
+    if (e && e.preventDefault) e.preventDefault();
+    if (typeof playCyberSound === 'function') playCyberSound('click');
 
-    const headers = { "Content-Type": "application/json" };
-    if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+    if (!state.user || !isValidAuthToken(state.token)) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Please sign in to upload gameplay clips.", "error");
+        if (typeof openLoginModal === 'function') openLoginModal();
+        return;
+    }
+    if (typeof isGuestUser === 'function' && isGuestUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Guest accounts must link a permanent Player account to upload clips.", "error");
+        if (typeof openLinkAccountModal === 'function') openLinkAccountModal();
+        return;
+    }
 
-    const res = await fetch("/api/videos", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-            title,
-            game_id: "valorant",
-            video_url: url
-        })
-    });
-    if (res.ok) {
+    const title = (document.getElementById('new-c-title')?.value || "").trim();
+    const url = (document.getElementById('new-c-url')?.value || "").trim();
+    if (!title || !url) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Please enter both a clip title and video URL.", "error");
+        return;
+    }
+
+    const formEl = (e && e.target && typeof e.target.querySelector === 'function')
+        ? e.target
+        : document.querySelector('#modal-upload-clip form');
+    const submitBtn = formEl ? formEl.querySelector('button[type="submit"]') : null;
+    if (submitBtn && submitBtn.disabled) return;
+
+    const origBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> Publishing Clip...';
+    }
+
+    try {
+        const res = await fetch("/api/videos", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${state.token}`
+            },
+            body: JSON.stringify({
+                title,
+                game_id: "valorant",
+                video_url: url
+            })
+        });
+
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            const errMsg = extractHttpErrorMessage(
+                res,
+                errData,
+                {
+                    401: "Session expired or invalid authentication. Please sign in again.",
+                    403: "Upload denied. Verified player account required.",
+                    413: "Clip payload is too large to upload.",
+                    "5xx": "Clip upload service is temporarily unavailable. Please try again later."
+                },
+                "Failed to publish clip. Please check your details and try again."
+            );
+            showToast(`❌ ${errMsg}`, "error");
+            return;
+        }
+
         closeModal('modal-upload-clip');
-        playCyberSound('success');
+        if (typeof playCyberSound === 'function') playCyberSound('success');
         showToast("Gameplay clip published to feed!", "success");
-        loadVideos();
+        if (typeof loadVideos === 'function') loadVideos();
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Network error uploading clip. Please check your connection and try again.", "error");
+    } finally {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origBtnHtml;
+        }
     }
 }
 
@@ -4060,7 +4456,7 @@ function populateGamerAccountInfo() {
     if (nameEl) nameEl.innerText = username;
     if (noEl) noEl.innerText = gamerId;
     if (meterEl) {
-        meterEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> PRO ELITE &bull; ACTIVE';
+        meterEl.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-400"></span> STANDARD &bull; NON-MONETARY MODE';
     }
     if (addressEl) addressEl.innerText = "INDIA • MUMBAI AWS (AP-SOUTH-1)";
 
@@ -4485,6 +4881,11 @@ async function completePaymentSuccess(amt, desc) {
         clearInterval(upiTimerInterval);
         upiTimerInterval = null;
     }
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
+        return;
+    }
 
     const idempotencyKey = currentBilldeskOrderId || ("dep_" + crypto.randomUUID());
     const headers = { "Content-Type": "application/json" };
@@ -4603,6 +5004,11 @@ function selectWalletBank(bankCode) {
 }
 
 async function processNetBankingDeposit() {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
+        return;
+    }
     playCyberSound('click');
     const amt = state.selectedNetbankingAmt || 500;
     const bank = state.selectedWalletBank || 'HDFC';
@@ -4657,6 +5063,11 @@ function selectCryptoAmount(amount) {
 }
 
 async function processCryptoDeposit() {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
+        return;
+    }
     playCyberSound('click');
     const usdtAmt = state.selectedCryptoAmt || 25;
     const inrAmt = Math.round(usdtAmt * 86.5);
@@ -4704,132 +5115,42 @@ let currentCoinCheckoutPack = {
 };
 let currentCoinPayMethod = 'UPI';
 
-function selectCoinCheckoutPack(packId, coins, amount, title, bonus) {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    currentCoinCheckoutPack = { packId, coins, amount, title, bonus };
-
-    // Update pack selector styles
-    document.querySelectorAll('.coin-pack-select-btn').forEach(btn => {
-        btn.className = 'coin-pack-select-btn p-2 rounded-xl bg-cyber-dark border border-cyber-border hover:border-amber-400 text-left transition-all cursor-pointer';
-    });
-    const activeBtn = document.getElementById(`coin-pack-btn-${packId}`);
-    if (activeBtn) {
-        activeBtn.className = 'coin-pack-select-btn p-2 rounded-xl bg-amber-500/20 border-2 border-amber-400 text-left transition-all cursor-pointer glow-gold';
-    }
-
-    // Update Summary Pill
-    const titleEl = document.getElementById('coin-checkout-pack-title');
-    if (titleEl) titleEl.innerText = `${title} • ${coins.toLocaleString('en-IN')} Coins`;
-
-    const priceEl = document.getElementById('coin-checkout-pack-price');
-    if (priceEl) priceEl.innerText = `₹${amount}`;
-
-    const bonusEl = document.getElementById('coin-checkout-bonus-badge');
-    if (bonusEl) bonusEl.innerText = `+${bonus} Bonus Coins`;
-
+function selectCoinCheckoutPack() {
     updateCoinSubmitButtonText();
 }
 window.selectCoinCheckoutPack = selectCoinCheckoutPack;
 
-function selectCoinPayMethod(method) {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    currentCoinPayMethod = method;
-
-    // Reset styles
-    document.querySelectorAll('.coin-pay-btn').forEach(btn => {
-        btn.className = 'coin-pay-btn p-2 rounded-xl bg-cyber-dark border border-cyber-border hover:border-cyan-400 text-left transition-all cursor-pointer';
-    });
-    const activeBtn = document.getElementById(`coin-pay-method-btn-${method}`);
-    if (activeBtn) {
-        if (method === 'UPI') {
-            activeBtn.className = 'coin-pay-btn p-2 rounded-xl bg-violet-600/25 border-2 border-violet-400 text-left transition-all cursor-pointer glow-violet';
-        } else if (method === 'CARD') {
-            activeBtn.className = 'coin-pay-btn p-2 rounded-xl bg-blue-600/25 border-2 border-blue-400 text-left transition-all cursor-pointer glow-cyan';
-        } else if (method === 'NETBANKING') {
-            activeBtn.className = 'coin-pay-btn p-2 rounded-xl bg-emerald-600/25 border-2 border-emerald-400 text-left transition-all cursor-pointer glow-cyan';
-        } else if (method === 'VAULT') {
-            activeBtn.className = 'coin-pay-btn p-2 rounded-xl bg-cyan-600/25 border-2 border-cyan-400 text-left transition-all cursor-pointer glow-cyan';
-        }
-    }
-
-    // Toggle detail areas
-    const upiDetail = document.getElementById('coin-gw-detail-upi');
-    const cardDetail = document.getElementById('coin-gw-detail-card');
-    const netbankDetail = document.getElementById('coin-gw-detail-netbank');
-    const vaultDetail = document.getElementById('coin-gw-detail-vault');
-
-    if (upiDetail) upiDetail.classList.toggle('hidden', method !== 'UPI');
-    if (cardDetail) cardDetail.classList.toggle('hidden', method !== 'CARD');
-    if (netbankDetail) netbankDetail.classList.toggle('hidden', method !== 'NETBANKING');
-    if (vaultDetail) {
-        vaultDetail.classList.toggle('hidden', method !== 'VAULT');
-        const vaultBalEl = document.getElementById('coin-vault-current-bal');
-        if (vaultBalEl) {
-            if (!state.user || state.walletBalanceStatus === 'unauthenticated') vaultBalEl.innerText = 'Login required';
-            else if (state.walletBalanceStatus === 'loading') vaultBalEl.innerText = 'Syncing...';
-            else if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && !isNaN(state.walletBalance)) vaultBalEl.innerText = `₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
-            else vaultBalEl.innerText = 'Unavailable';
-        }
-    }
-
+function selectCoinPayMethod() {
     updateCoinSubmitButtonText();
 }
 window.selectCoinPayMethod = selectCoinPayMethod;
 
-function selectUpiApp(app) {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const input = document.getElementById('coin-upi-id-input');
-    const username = (state.user ? state.user.username.toLowerCase() : 'gamer');
-    const handles = {
-        'gpay': `${username}@okhdfcbank`,
-        'phonepe': `${username}@ybl`,
-        'paytm': `${username}@paytm`,
-        'bhim': `${username}@upi`
-    };
-    if (input) input.value = handles[app] || `${username}@upi`;
-    showToast(`Selected ${app.toUpperCase()} - UPI handle prefilled.`, 'info');
+function selectUpiApp() {
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("Coin purchases are currently unavailable pending regulatory and legal compliance.", "warning");
 }
 window.selectUpiApp = selectUpiApp;
 
 function updateCoinSubmitButtonText() {
     const submitText = document.getElementById('coin-checkout-submit-text');
-    if (!submitText) return;
-
-    const { coins, amount } = currentCoinCheckoutPack;
-    if (currentCoinPayMethod === 'VAULT') {
-        submitText.innerText = `Deduct ₹${amount} from Vault & Credit ${coins.toLocaleString('en-IN')} Coins`;
-    } else {
-        submitText.innerText = `Pay ₹${amount} via ${currentCoinPayMethod} & Credit ${coins.toLocaleString('en-IN')} Coins`;
+    if (submitText) {
+        submitText.innerText = 'Coin Purchases Unavailable';
     }
 }
 
 async function executeCoinCheckoutPurchase() {
     if (typeof playCyberSound === 'function') playCyberSound('error');
-    showToast("Coin package purchases via payment gateway are currently disabled.", "warning");
+    showToast("Coin purchases are currently unavailable pending regulatory and legal compliance.", "warning");
 }
 window.executeCoinCheckoutPurchase = executeCoinCheckoutPurchase;
 window.buyCoinPackage = executeCoinCheckoutPurchase;
 
-function promptBuyCoinPackage(packId, coins, amount) {
+function promptBuyCoinPackage() {
     if (typeof playCyberSound === 'function') playCyberSound('click');
     openModal('modal-wallet');
     switchWalletTab('coins');
-
-    const packMeta = {
-        'pack_starter': { title: 'Starter Pack', bonus: 50 },
-        'pack_elite': { title: 'Pro Gamer Pack', bonus: 200 },
-        'pack_champion': { title: 'Champion Pack', bonus: 800 },
-        'pack_legend': { title: 'Legend Pack', bonus: 2500 }
-    }[packId] || { title: `${coins.toLocaleString('en-IN')} Coins Pack`, bonus: Math.round(coins * 0.1) };
-
-    selectCoinCheckoutPack(packId, coins, amount, packMeta.title, packMeta.bonus);
-    selectCoinPayMethod('UPI');
-
-    // Automatically hide redundant package selector grid so user directly sees checkout payment options
-    const packSelector = document.getElementById('coin-pack-selector-container');
-    if (packSelector) {
-        packSelector.classList.add('hidden');
-    }
+    updateCoinSubmitButtonText();
+    showToast("Coin purchases are currently unavailable pending regulatory and legal compliance.", "warning");
 }
 window.promptBuyCoinPackage = promptBuyCoinPackage;
 
@@ -4851,6 +5172,9 @@ function openComplianceModal() {
 }
 
 async function loadStripeProfile() {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        return;
+    }
     try {
         const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
         const res = await fetch("/api/wallet/stripe/profile", { headers });
@@ -4865,6 +5189,11 @@ async function loadStripeProfile() {
 }
 
 async function processStripeTokenizedDeposit() {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
+        return;
+    }
     playCyberSound('click');
     const amtInput = document.getElementById("stripe-custom-amount");
     const amountVal = parseFloat(amtInput ? amtInput.value : "25");
@@ -4993,7 +5322,20 @@ function clearSensitive2FAState() {
     window._currentBackupCodes = null;
     window._currentAdminTotpSecret = null;
     window._latestGeneratedEmergencyCodes = null;
+    window._current2FAChallengeId = null;
+    window._current2FALoginUserId = "";
+    window._current2FALoginIdentifier = "";
+    window._current2FAMethod = null;
+    window._pendingGoogleAuth = null;
     try {
+        const login2faInput = document.getElementById("login-2fa-code");
+        if (login2faInput) login2faInput.value = "";
+        const landing2faInput = document.getElementById("landing-login-2fa-code");
+        if (landing2faInput) landing2faInput.value = "";
+        const login2faBox = document.getElementById("login-2fa-container");
+        if (login2faBox) login2faBox.classList.add("hidden");
+        const landing2faBox = document.getElementById("landing-login-2fa-container");
+        if (landing2faBox) landing2faBox.classList.add("hidden");
         // Purge any legacy stored recovery codes or secrets from localStorage
         const stored = localStorage.getItem("nexus_admin_security_bindings");
         if (stored) {
@@ -5127,6 +5469,10 @@ async function linkSocialAccount(provider) {
 
 function openLoginModal() {
     playCyberSound('click');
+    if (typeof clearAuthInlineStatus === 'function') clearAuthInlineStatus();
+    if (typeof _resetLoginSubmitLabel === 'function') _resetLoginSubmitLabel();
+    const scrollBody = document.getElementById("modal-login-scroll-body");
+    if (scrollBody) scrollBody.scrollTop = 0;
     if (typeof populateRememberedCredentials === 'function') {
         populateRememberedCredentials();
     }
@@ -5157,53 +5503,8 @@ async function handleLogout() {
     await performAutoLogout("USER_LOGOUT", "Signed out. Returning to Nexus Gaming Gateway.");
 }
 
-function handlePlayAsGuest() {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const randomTag = Math.floor(1000 + Math.random() * 9000);
-    const guestUsername = `Guest_${randomTag}`;
-    const guestId = `guest_${Date.now()}_${randomTag}`;
-
-    const guestUser = {
-        id: guestId,
-        username: guestUsername,
-        email: `${guestUsername.toLowerCase()}@guest.nexusarena.gg`,
-        phone: "+91 9000000000",
-        role: "GUEST",
-        is_guest: true,
-        wallet_balance: 0.00,
-        nexus_coins: 0,
-        elo_rating: 1000,
-        rank_tier: "BRONZE_RECRUIT",
-        daily_streak: 1,
-        referral_code: `GUEST_${randomTag}`,
-        avatar_url: `https://api.dicebear.com/7.x/bottts/svg?seed=${guestUsername}`,
-        created_at: new Date().toISOString()
-    };
-
-    state.user = guestUser;
-    state.walletBalance = 0.00;
-    state.nexusCoins = 0;
-    state.walletBalanceStatus = 'verified';
-    state.nexusCoinsStatus = 'verified';
-    state.dailyStreak = 1;
-    state.referralCode = guestUser.referral_code;
-
-    localStorage.setItem("nexus_user", JSON.stringify(guestUser));
-    sessionStorage.setItem("nexus_active_session", "true");
-
-    // Remove gatekeeper lock
-    const loginModal = document.getElementById("modal-login");
-    if (loginModal) {
-        delete loginModal.dataset.gatekeeper;
-        const closeBtn = document.getElementById("modal-login-close-btn");
-        if (closeBtn) closeBtn.style.display = "";
-    }
-
-    closeModal("modal-login");
-    enterArenaApp();
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`⚡ Guest Pass Activated: Welcome ${guestUsername}!`, "success");
-    switchTab('tournaments');
+async function handlePlayAsGuest() {
+    return await activateGuestPassSession({ fromModal: true });
 }
 
 function openLinkAccountModal() {
@@ -5224,6 +5525,12 @@ let guestLinkChallengeId = null;
 async function handleLinkGuestAccount(e) {
     if (e && e.preventDefault) e.preventDefault();
     if (typeof playCyberSound === 'function') playCyberSound('click');
+
+    if (!state.user || (typeof isGuestUser === 'function' && !isGuestUser()) || !isValidAuthToken(state.token)) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Your guest session is missing or expired. Please start a new Guest Pass or sign in.", "error");
+        return;
+    }
 
     const gamerTag = (document.getElementById("link-gamer-tag")?.value || "").trim();
     const mobile = (document.getElementById("link-mobile")?.value || "").trim();
@@ -5253,13 +5560,26 @@ async function handleLinkGuestAccount(e) {
             showToast("Sending email verification code...", "info");
             const sendRes = await fetch("/api/auth/link-guest/otp/send", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${state.token}`
+                },
                 body: JSON.stringify({ email: email })
             });
             const sendData = await sendRes.json().catch(() => ({}));
             if (!sendRes.ok) {
                 if (typeof playCyberSound === 'function') playCyberSound('error');
-                showToast(sendData.detail || "Failed to send email verification code.", "error");
+                const sendErr = extractHttpErrorMessage(
+                    sendRes,
+                    sendData,
+                    {
+                        401: "Guest session expired or invalid authentication. Please restart Guest Pass.",
+                        403: "Action forbidden for current session.",
+                        "5xx": "Security service temporarily unavailable. Please try again later."
+                    },
+                    "Failed to send email verification code."
+                );
+                showToast(`❌ ${sendErr}`, "error");
                 return;
             }
             guestLinkChallengeId = sendData.challenge_id;
@@ -5290,7 +5610,7 @@ async function handleLinkGuestAccount(e) {
             return;
         } catch (err) {
             if (typeof playCyberSound === 'function') playCyberSound('error');
-            showToast("Network error contacting security service.", "error");
+            showToast("❌ Network error contacting security service.", "error");
             return;
         }
     }
@@ -5305,7 +5625,10 @@ async function handleLinkGuestAccount(e) {
     try {
         const linkRes = await fetch("/api/auth/link-guest", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${state.token}`
+            },
             body: JSON.stringify({
                 new_username: gamerTag,
                 email: email,
@@ -5318,20 +5641,33 @@ async function handleLinkGuestAccount(e) {
         const linkData = await linkRes.json().catch(() => ({}));
         if (!linkRes.ok) {
             if (typeof playCyberSound === 'function') playCyberSound('error');
-            showToast(linkData.detail || "Failed to link guest account.", "error");
+            const linkErr = extractHttpErrorMessage(
+                linkRes,
+                linkData,
+                {
+                    401: "Guest session expired or unauthorized. Please restart Guest Pass.",
+                    403: "Guest upgrade forbidden for this session.",
+                    "5xx": "Account linking service is temporarily unavailable."
+                },
+                "Failed to link guest account."
+            );
+            showToast(`❌ ${linkErr}`, "error");
             return;
         }
 
-        // Update local session state
-        if (!state.user) state.user = {};
-        state.user.username = gamerTag;
-        state.user.email = email;
-        state.user.phone = mobile;
-        state.user.role = "PLAYER";
-        state.user.is_guest = false;
-        state.user.avatar_url = `https://api.dicebear.com/7.x/bottts/svg?seed=${gamerTag}`;
-        localStorage.setItem("nexus_user", JSON.stringify(state.user));
-        sessionStorage.setItem("nexus_active_session", "true");
+        // Update local session state and persist canonical player profile
+        const nextToken = (linkData && isValidAuthToken(linkData.token)) ? linkData.token : state.token;
+        const upgradedUser = {
+            ...(state.user || {}),
+            ...(linkData.user || {}),
+            username: (linkData.user && linkData.user.username) || gamerTag,
+            email: (linkData.user && linkData.user.email) || email,
+            phone: mobile,
+            role: (linkData.user && linkData.user.role) || "PLAYER",
+            is_guest: false,
+            avatar_url: (linkData.user && linkData.user.avatar_url) || `https://api.dicebear.com/7.x/bottts/svg?seed=${gamerTag}`
+        };
+        saveUserAuthSession(upgradedUser, nextToken, true, upgradedUser.username);
 
         guestLinkChallengeId = null;
         const otpGroup = document.getElementById("link-otp-group");
@@ -5340,10 +5676,10 @@ async function handleLinkGuestAccount(e) {
         closeModal("modal-link-account");
         updateHeaderProfile();
         if (typeof playCyberSound === 'function') playCyberSound('success');
-        showToast(`🏆 Account Linked Successfully! Welcome permanent player ${gamerTag}! Your balance, rank, and tournament history are preserved.`, "success");
+        showToast(`🏆 Account Linked Successfully! Welcome permanent player ${upgradedUser.username}! Your balance, rank, and tournament history are preserved.`, "success");
     } catch (err) {
         if (typeof playCyberSound === 'function') playCyberSound('error');
-        showToast("Network error linking guest account.", "error");
+        showToast("❌ Network error linking guest account.", "error");
     }
 }
 
@@ -6424,7 +6760,7 @@ async function handleLogin(e) {
     }
 
     const success = await performUnifiedLogin(u, p, c2fa, rememberMe);
-    if (success) {
+    if (success && !(typeof isAdminUser === 'function' && isAdminUser())) {
         switchTab('tournaments');
     }
     return success;
@@ -6577,8 +6913,8 @@ function findRoleMetadata(roleKey) {
 function isMainAdminUser() {
     if (!state.user) return false;
     const role = (state.user.role || '').toUpperCase();
-    // Master Admin role check: strictly verified role claims 'ADMIN' or 'SUPERADMIN'
-    return role === 'ADMIN' || role === 'SUPERADMIN';
+    // Master Admin role check: strictly verified canonical role claim 'SUPERADMIN'
+    return role === 'SUPERADMIN';
 }
 
 function isAdminUser() {
@@ -6594,15 +6930,19 @@ function isAdminUser() {
 
 function switchAuthTab(tab) {
     playCyberSound('click');
+    if (typeof clearAuthInlineStatus === 'function') clearAuthInlineStatus();
+    if (typeof _resetLoginSubmitLabel === 'function') _resetLoginSubmitLabel();
+    const scrollBody = document.getElementById("modal-login-scroll-body");
+    if (scrollBody) scrollBody.scrollTop = 0;
     const tabs = ['login', 'register', 'forgot'];
     tabs.forEach(t => {
         const btn = document.getElementById(`auth-tab-${t}`);
         const view = document.getElementById(`auth-view-${t}`);
         if (btn) {
             if (t === tab) {
-                btn.className = "flex-1 py-2.5 rounded-xl text-xs font-bold transition-all bg-cyan-500 text-black font-rajdhani uppercase tracking-wider glow-cyan";
+                btn.className = "flex-1 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition-all bg-cyan-500 text-black font-rajdhani uppercase tracking-wider glow-cyan";
             } else {
-                btn.className = "flex-1 py-2.5 rounded-xl text-xs font-bold transition-all text-gray-400 hover:text-white font-rajdhani uppercase tracking-wider";
+                btn.className = "flex-1 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition-all text-gray-400 hover:text-white font-rajdhani uppercase tracking-wider";
             }
         }
         if (view) {
@@ -6786,7 +7126,7 @@ function evaluatePasswordStrength(password) {
                 color: "#ef4444",
                 badgeBg: "bg-red-500/20 text-red-400 border-red-500/40"
             };
-        } else if (passedCount <= 2 || pw.length < 8) {
+        } else if (passedCount <= 2 || !meetsLength) {
             rating = {
                 label: "CRITICAL WEAK (PHASE 1)",
                 scoreText: "25%",
@@ -6804,7 +7144,7 @@ function evaluatePasswordStrength(password) {
             };
         } else if (passedCount === 4) {
             rating = {
-                label: "GOOD (NEEDS 12+ CHARS)",
+                label: "GOOD (4/5 CRITERIA)",
                 scoreText: "75%",
                 activeBars: 3,
                 color: "#f59e0b",
@@ -6812,7 +7152,7 @@ function evaluatePasswordStrength(password) {
             };
         } else if (passedCount === 5) {
             rating = {
-                label: "CYBER TITAN (12+ CHARS • ENTERPRISE)",
+                label: "CYBER TITAN (ALL CRITERIA)",
                 scoreText: "100%",
                 activeBars: 4,
                 color: "#00ffcc",
@@ -6822,7 +7162,7 @@ function evaluatePasswordStrength(password) {
     }
 
     const missingRequirements = [];
-    if (!meetsLength) missingRequirements.push("At least 12 characters");
+    if (!meetsLength) missingRequirements.push("At least 6 characters");
     if (!meetsUpper) missingRequirements.push("One uppercase letter (A-Z)");
     if (!meetsLower) missingRequirements.push("One lowercase letter (a-z)");
     if (!meetsNumber) missingRequirements.push("One number (0-9)");
@@ -6934,6 +7274,7 @@ async function handleRegisterWithOTP(e) {
 
     if (!username) {
         if (typeof playCyberSound === 'function') playCyberSound('error');
+        setAuthInlineStatus("Please enter a username.", "error");
         showToast("Please enter a username", "error");
         return;
     }
@@ -6941,6 +7282,7 @@ async function handleRegisterWithOTP(e) {
     // Clean Password Policy Enforcement (Min 6 characters)
     if (pass.length < 6) {
         if (typeof playCyberSound === 'function') playCyberSound('error');
+        setAuthInlineStatus("Password must be at least 6 characters long.", "error");
         showToast("⚠️ Password must be at least 6 characters long", "error");
         const pInput = document.getElementById("reg-new-pass");
         if (pInput) {
@@ -6952,6 +7294,7 @@ async function handleRegisterWithOTP(e) {
 
     if (pass !== confirmPass) {
         if (typeof playCyberSound === 'function') playCyberSound('error');
+        setAuthInlineStatus("Passwords do not match.", "error");
         showToast("Passwords do not match", "error");
         const cInput = document.getElementById("reg-new-confirm-pass");
         if (cInput) {
@@ -6962,8 +7305,11 @@ async function handleRegisterWithOTP(e) {
     }
 
     const regOtpCode = (document.getElementById("reg-otp-code")?.value || "").trim();
+    const challengeIdToSend = (regOtpCode && typeof currentRegChallengeId === "string" && currentRegChallengeId.trim())
+        ? currentRegChallengeId.trim()
+        : null;
 
-    // Call backend API /api/auth/register with optional in-form verified OTP
+    // Call backend API /api/auth/register with optional in-form verified OTP & challenge binding
     try {
         const regRes = await fetch("/api/auth/register", {
             method: "POST",
@@ -6973,7 +7319,8 @@ async function handleRegisterWithOTP(e) {
                 email: email,
                 password: pass,
                 phone_number: mobile,
-                otp_code: regOtpCode || null
+                otp_code: regOtpCode || null,
+                challenge_id: challengeIdToSend
             })
         });
         const contentType = regRes.headers.get("content-type") || "";
@@ -6981,27 +7328,17 @@ async function handleRegisterWithOTP(e) {
             const regData = await regRes.json().catch(() => ({}));
             if (regRes.ok) {
                 if (regData.status === "SUCCESS" && regData.user) {
+                    currentRegChallengeId = "";
+                    isRegOTPVerified = false;
                     state.token = regData.token;
                     state.user = regData.user;
-                    if (regData.user.wallet_balance !== undefined && regData.user.wallet_balance !== null) {
-                        state.walletBalance = Number(regData.user.wallet_balance);
-                        state.walletBalanceStatus = 'verified';
-                    } else {
-                        state.walletBalance = null;
-                        state.walletBalanceStatus = 'unavailable';
-                    }
-                    if (regData.user.nexus_coins !== undefined && regData.user.nexus_coins !== null) {
-                        state.nexusCoins = Number(regData.user.nexus_coins);
-                        state.nexusCoinsStatus = 'verified';
-                    } else {
-                        state.nexusCoins = null;
-                        state.nexusCoinsStatus = 'unavailable';
-                    }
+                    applyAuthWalletBalanceState(regData);
                     saveUserAuthSession(regData.user, regData.token, true, username);
                     enterArenaApp(true);
                     closeModal("modal-login");
                     if (typeof playCyberSound === 'function') playCyberSound('success');
                     updateHeaderProfile();
+                    populateGamerAccountInfo();
                     loadTransactions();
                     showToast(`🎉 Registration Successful! Welcome ${username}!`, "success");
                     switchTab('tournaments');
@@ -7015,30 +7352,23 @@ async function handleRegisterWithOTP(e) {
             } else {
                 if (typeof playCyberSound === 'function') playCyberSound('error');
                 const regErrMsg = typeof regData.detail === "object" && regData.detail !== null ? (regData.detail.message || regData.detail.detail || "Registration failed.") : (regData.detail || "Registration failed. Please check your credentials.");
-            showToast("❌ " + regErrMsg, "error");
+                setAuthInlineStatus(regErrMsg, "error");
+                showToast("❌ " + regErrMsg, "error");
                 return;
             }
         }
     } catch (apiErr) {
         console.warn("[Register] Backend unreachable:", apiErr);
         if (typeof playCyberSound === 'function') playCyberSound('error');
-        showToast("❌ Registration service unavailable. Please check your connection and try again.", "error");
+        const msg = "Registration service unavailable. Please check your connection and try again.";
+        setAuthInlineStatus(msg, "error");
+        showToast(`❌ ${msg}`, "error");
         return;
     }
 
     if (typeof playCyberSound === 'function') playCyberSound('error');
     showToast("❌ Registration failed. Please check your details and try again.", "error");
     return;
-    const lm = document.getElementById("modal-login");
-    if (lm) {
-        delete lm.dataset.gatekeeper;
-        const cb = document.getElementById("modal-login-close-btn");
-        if (cb) cb.style.display = "";
-    }
-    closeModal("modal-login");
-    updateHeaderProfile();
-    showToast(`🎉 Registration Successful! Welcome ${username}!`, "success");
-    switchTab('tournaments');
 }
 
 let currentActivationEmail = "";
@@ -7092,25 +7422,14 @@ async function submitAccountActivation() {
         if (res.ok && data.user) {
             state.token = data.token;
             state.user = data.user;
-            if (data.user.wallet_balance !== undefined && data.user.wallet_balance !== null) {
-                state.walletBalance = Number(data.user.wallet_balance);
-                state.walletBalanceStatus = 'verified';
-            } else {
-                state.walletBalance = null;
-                state.walletBalanceStatus = 'unavailable';
-            }
-            if (data.user.nexus_coins !== undefined && data.user.nexus_coins !== null) {
-                state.nexusCoins = Number(data.user.nexus_coins);
-                state.nexusCoinsStatus = 'verified';
-            } else {
-                state.nexusCoins = null;
-                state.nexusCoinsStatus = 'unavailable';
-            }
+            applyAuthWalletBalanceState(data);
             saveUserAuthSession(data.user, data.token, true, data.user.username);
             closeModal("modal-account-activation");
             closeModal("modal-login");
             enterArenaApp(true);
             updateHeaderProfile();
+            populateGamerAccountInfo();
+            loadTransactions();
             playCyberSound('success');
             showToast("🎉 Account verified & activated! Welcome to Nexus Arena.", "success");
             switchTab('tournaments');
@@ -7200,11 +7519,12 @@ function getAdminSecurityBindings() {
 function saveAdminSecurityBindings(data) {
     if (!data || typeof data !== 'object') return;
     try {
-        // SECURITY: Never persist recovery_codes, emergency_codes, or two_factor_secret in localStorage
-        const sanitized = { ...data };
-        delete sanitized.recovery_codes;
-        delete sanitized.emergency_codes;
-        delete sanitized.two_factor_secret;
+        // SECURITY: Never persist secrets, OTP URIs, QR codes, or recovery codes in localStorage
+        const sanitized = {
+            bound_email: data.bound_email || "",
+            bound_phone: data.bound_phone || "",
+            two_factor_enabled: !!data.two_factor_enabled
+        };
         localStorage.setItem("nexus_admin_security_bindings", JSON.stringify(sanitized));
     } catch (e) {}
 }
@@ -7432,14 +7752,14 @@ async function handleResetPassword(e) {
         return;
     }
 
-    // Update local storage registered gamers with hashed password
+    // Keep password handling strictly transient; never persist plaintext passwords in browser storage
     const newHash = await hashPassword(newPass);
     try {
         let registeredUsers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
         const idx = registeredUsers.findIndex(u => (u.username && u.username.toLowerCase() === account.toLowerCase()) || (u.email && u.email.toLowerCase() === account.toLowerCase()) || (u.phone && u.phone === account));
         if (idx !== -1) {
             registeredUsers[idx].password_hash = newHash;
-            registeredUsers[idx].password = newPass;
+            delete registeredUsers[idx].password;
             localStorage.setItem("nexus_registered_gamers", JSON.stringify(registeredUsers));
         } else if (isMain) {
             registeredUsers.push({
@@ -7447,8 +7767,7 @@ async function handleResetPassword(e) {
                 role: "ADMIN",
                 email: bindings.bound_email,
                 phone: bindings.bound_phone,
-                password_hash: newHash,
-                password: newPass
+                password_hash: newHash
             });
             localStorage.setItem("nexus_registered_gamers", JSON.stringify(registeredUsers));
         }
@@ -7463,9 +7782,7 @@ async function handleResetPassword(e) {
 
     switchAuthTab('login');
     const uInput = document.getElementById("login-username");
-    const pInput = document.getElementById("login-password");
     if (uInput) uInput.value = account;
-    if (pInput) pInput.value = newPass;
 }
 
 function launchWhatsAppSupport() {
@@ -7663,22 +7980,22 @@ async function loadPopularityTrends() {
             }
         }
 
-        // 2. Render Top Trending Games Meta
+        // 2. Render Top Trending Games Meta (only overwrite Supported Divisions when real API data is available)
         const gList = document.getElementById("trends-top-games-list");
-        if (gList && data.top_trending_games) {
-            gList.innerHTML = data.top_trending_games.slice(0, 3).map((g, idx) => {
+        if (gList && Array.isArray(data.top_trending_games) && data.top_trending_games.length > 0) {
+            gList.innerHTML = data.top_trending_games.slice(0, 3).map((g) => {
                 return `
                     <div class="flex items-center justify-between p-3 rounded-xl bg-cyber-dark/80 border border-cyber-border hover:border-cyan-500/50 transition-all">
                         <div class="flex items-center gap-3">
                             <span class="text-xl">${g.icon || '🎮'}</span>
                             <div>
                                 <h5 class="text-xs font-bold text-white">${escapeHtml(g.name)}</h5>
-                                <p class="text-[10px] text-cyan-400 font-bold">${escapeHtml(g.meta_tag || 'COMPETITIVE')} &bull; ${escapeHtml(g.momentum_pct || '+12%')}</p>
+                                <p class="text-[10px] text-cyan-400 font-bold">${escapeHtml(g.meta_tag || 'COMPETITIVE')}</p>
                             </div>
                         </div>
                         <div class="text-right">
-                            <span class="font-orbitron font-extrabold text-sm text-cyan-400">${g.popularity_score || 50}</span>
-                            <p class="text-[9px] text-gray-400">${g.tournament_count || 0} Arenas</p>
+                            <span class="font-orbitron font-extrabold text-sm text-cyan-400">${Number(g.tournament_count || 0)}</span>
+                            <p class="text-[9px] text-gray-400">Events</p>
                         </div>
                     </div>
                 `;
@@ -7689,20 +8006,27 @@ async function loadPopularityTrends() {
         const pList = document.getElementById("trends-community-pulse");
         if (pList && data.community_pulse) {
             const p = data.community_pulse;
+            const activeGamersText = (p.active_gamers !== null && p.active_gamers !== undefined)
+                ? Number(p.active_gamers).toLocaleString('en-IN')
+                : '—';
+            const prizeTotal = Number(p.total_prize_pool_dollars || 0);
+            const monetaryText = (p.compliance_hold || prizeTotal <= 0)
+                ? 'Disabled'
+                : `₹${Math.round(prizeTotal).toLocaleString('en-IN')}`;
             pList.innerHTML = `
                 <div class="grid grid-cols-2 gap-2 text-center">
                     <div class="p-2.5 rounded-xl bg-cyber-dark/80 border border-cyber-border">
                         <p class="text-[10px] text-gray-400 uppercase font-bold">Active Gamers</p>
-                        <p class="font-orbitron font-extrabold text-sm text-amber-400">${Number(p.active_gamers || 1).toLocaleString('en-IN')}</p>
+                        <p class="font-orbitron font-extrabold text-sm text-amber-400">${activeGamersText}</p>
                     </div>
                     <div class="p-2.5 rounded-xl bg-cyber-dark/80 border border-cyber-border">
-                        <p class="text-[10px] text-gray-400 uppercase font-bold">Total Prize Escrow</p>
-                        <p class="font-orbitron font-extrabold text-sm text-cyan-400">₹${Math.round(p.total_prize_pool_dollars || 0).toLocaleString('en-IN')}</p>
+                        <p class="text-[10px] text-gray-400 uppercase font-bold">Monetary Status</p>
+                        <p class="font-orbitron font-extrabold text-xs text-amber-300 mt-0.5">${monetaryText}</p>
                     </div>
                 </div>
                 <div class="p-2.5 rounded-xl bg-gradient-to-r from-amber-950/40 to-cyber-dark border border-amber-500/40 flex items-center justify-between text-xs">
                     <span class="text-gray-300 font-bold"><i class="fa-solid fa-fire text-amber-400 mr-1.5"></i> Platform Status:</span>
-                    <span class="text-amber-400 font-black line-clamp-1 max-w-[140px]">${escapeHtml(p.trending_now_label || 'Season 1 Live')}</span>
+                    <span class="text-amber-400 font-black line-clamp-1 max-w-[160px]">${escapeHtml(p.trending_now_label || 'Season 1 Open Brackets')}</span>
                 </div>
             `;
         }
@@ -7769,14 +8093,15 @@ function refreshCurrentAdminTab() {
 function updateAdminNavVisibility() {
     const isMain = isMainAdminUser();
     const isAdmin = isAdminUser();
+    const userRole = (state.user && state.user.role) ? state.user.role.toUpperCase() : '';
     
     const roleBadge = document.getElementById("admin-user-role-badge");
     if (roleBadge) {
         if (isMain) {
-            roleBadge.textContent = "ROLE: MASTER ADMIN";
+            roleBadge.textContent = "ROLE: SUPERADMIN (MASTER)";
             roleBadge.className = "px-2 py-0.5 rounded text-[10px] font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/40 font-mono";
         } else if (isAdmin) {
-            const role = (state.user && state.user.role) ? state.user.role.toUpperCase() : "CO_ADMIN";
+            const role = userRole || "CO_ADMIN";
             roleBadge.textContent = `ROLE: ${role}`;
             roleBadge.className = "px-2 py-0.5 rounded text-[10px] font-black uppercase bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono";
         }
@@ -7789,6 +8114,45 @@ function updateAdminNavVisibility() {
     const rolesBtn = document.getElementById("admin-btn-roles");
     if (rolesBtn) rolesBtn.style.display = isMain ? "inline-flex" : "none";
 }
+
+function renderAdminAuthErrorPanel(container, sectionTitle, statusCode, detailMsg = '') {
+    if (!container) return;
+    const isSessionErr = statusCode === 401;
+    const isGovUnavailable = statusCode === 503;
+    const heading = isSessionErr
+        ? "AUTHENTICATION SESSION EXPIRED"
+        : isGovUnavailable
+            ? "GOVERNANCE OR SERVICE UNAVAILABLE"
+            : "ADMIN AUTHORIZATION REQUIRED";
+    const defaultHint = isSessionErr
+        ? "Your session token is missing, invalid, or expired. Sign in again to access this section."
+        : isGovUnavailable
+            ? "The server governance anchor or required backend service is currently unavailable (Gate 1 / environment lock)."
+            : "Your signed-in account does not hold the required canonical SUPERADMIN or administrator authority for this section.";
+    const safeTitle = escapeHtml(sectionTitle || "Admin Section");
+    const safeDetail = escapeHtml(detailMsg || defaultHint);
+    const badgeColor = isSessionErr ? "amber" : (isGovUnavailable ? "amber" : "red");
+    const iconCls = isSessionErr ? "fa-key" : (isGovUnavailable ? "fa-shield-halved" : "fa-lock");
+    container.innerHTML = `
+        <div class="p-8 text-center bg-${badgeColor}-500/10 border border-${badgeColor}-500/30 rounded-2xl space-y-3 max-w-2xl mx-auto">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-${badgeColor}-500/20 border border-${badgeColor}-500/40 flex items-center justify-center text-${badgeColor}-400">
+                <i class="fa-solid ${iconCls} text-xl"></i>
+            </div>
+            <div class="space-y-1">
+                <p class="text-[10px] font-mono font-bold uppercase tracking-widest text-${badgeColor}-300">${safeTitle} &bull; HTTP ${statusCode || 'ERR'}</p>
+                <h4 class="font-orbitron font-black text-lg text-white">${heading}</h4>
+                <p class="text-xs text-gray-300 leading-relaxed">${safeDetail}</p>
+            </div>
+            ${isSessionErr ? `
+            <div class="pt-2">
+                <button type="button" onclick="openLoginModal()" class="px-5 py-2.5 rounded-xl bg-amber-400 text-black font-rajdhani font-black text-xs uppercase tracking-wider hover:brightness-110 cursor-pointer">
+                    <i class="fa-solid fa-right-to-bracket mr-1"></i> Sign In Again
+                </button>
+            </div>` : ''}
+        </div>
+    `;
+}
+window.renderAdminAuthErrorPanel = renderAdminAuthErrorPanel;
 
 function switchAdminTab(tabName, pushHistory = true) {
     updateAdminNavVisibility();
@@ -7921,8 +8285,9 @@ async function loadAdminOverviewTab() {
     `;
 
     // 2. Telemetry Ingestion
-    const startTime = performance.now();
-    const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
+    const _nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+    const startTime = _nowMs();
+    const headers = isValidAuthToken(state.token) ? { "Authorization": `Bearer ${state.token}` } : {};
 
     let pulseData = null;
     let disputesData = null;
@@ -7936,13 +8301,18 @@ async function loadAdminOverviewTab() {
             fetch("/api/admin/tickets?status_filter=OPEN", { headers })
         ]);
 
-        const apiResponseTimeMs = Math.round(performance.now() - startTime);
+        const apiResponseTimeMs = Math.round(_nowMs() - startTime);
 
         if (pulseRes.status === 'fulfilled' && pulseRes.value.ok) {
             pulseData = await pulseRes.value.json();
+        } else if (pulseRes.status === 'fulfilled') {
+            const errPayload = await pulseRes.value.json().catch(() => ({}));
+            const detailText = errPayload.detail || errPayload.message || '';
+            fetchErrorDetail = detailText
+                ? `HTTP ${pulseRes.value.status}: ${detailText}`
+                : `HTTP ${pulseRes.value.status}`;
         } else {
-            const statusText = pulseRes.status === 'fulfilled' ? `HTTP ${pulseRes.value.status}` : 'Network unreachable';
-            fetchErrorDetail = statusText;
+            fetchErrorDetail = 'Network unreachable';
         }
 
         if (disputesRes.status === 'fulfilled' && disputesRes.value.ok) {
@@ -8428,9 +8798,9 @@ async function loadAdminTournamentsTab(forceRefresh = false) {
                     <p class="text-[10px] text-gray-400 truncate">${inProgress} Live In Progress</p>
                 </div>
                 <div class="p-3.5 sm:p-4 rounded-2xl bg-cyber-dark border border-cyber-border space-y-1 min-w-0 overflow-hidden shadow">
-                    <p class="text-[10px] text-gray-400 uppercase font-bold tracking-wider truncate">Total Escrow Prize Pools</p>
+                    <p class="text-[10px] text-gray-400 uppercase font-bold tracking-wider truncate">Displayed Event Pools</p>
                     <p class="font-orbitron font-extrabold text-lg sm:text-2xl text-amber-400 truncate tracking-tight" title="₹${Math.round(totalPrize).toLocaleString('en-IN')}">₹${Math.round(totalPrize).toLocaleString('en-IN')}</p>
-                    <p class="text-[10px] text-green-400 truncate">100% Escrow Protected</p>
+                    <p class="text-[10px] text-amber-400 truncate">Payouts Locked (Compliance)</p>
                 </div>
                 <div class="p-3.5 sm:p-4 rounded-2xl bg-cyber-dark border border-cyber-border space-y-1 min-w-0 overflow-hidden shadow">
                     <p class="text-[10px] text-gray-400 uppercase font-bold tracking-wider truncate">Competitors Enrolled</p>
@@ -8447,7 +8817,7 @@ async function loadAdminTournamentsTab(forceRefresh = false) {
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-cyber-border/70 pb-3">
                 <div>
                     <h4 class="font-orbitron font-bold text-sm text-white">EVENT &amp; TOURNAMENT OPERATIONS CONSOLE</h4>
-                    <p class="text-xs text-gray-400">Seed brackets, advance playoff rounds, disburse escrow prize money, or reschedule events.</p>
+                    <p class="text-xs text-gray-400">Seed brackets, advance playoff rounds, manage standings, or reschedule events.</p>
                 </div>
                 <button onclick="switchAdminTab('create-events')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-600 text-black font-black text-xs hover:brightness-110 glow-cyan btn-sweep flex items-center gap-1.5 shadow whitespace-nowrap self-start sm:self-auto">
                     <i class="fa-solid fa-plus"></i> Create New Event
@@ -8490,18 +8860,18 @@ async function loadAdminTournamentsTab(forceRefresh = false) {
                                         <button onclick="advanceTournamentRound('${t.id}')" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 text-black hover:brightness-110 text-xs font-black transition-all flex items-center gap-1 glow-cyan shadow" title="Advance Round">
                                             <i class="fa-solid fa-forward-step"></i> Next Round
                                         </button>
-                                        <button onclick="disburseTournamentEscrow('${t.id}')" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-yellow-600 text-black hover:brightness-110 text-xs font-black transition-all flex items-center gap-1 glow-gold shadow" title="Disburse Prize Pool">
-                                            <i class="fa-solid fa-award"></i> Pay Escrow
+                                        <button onclick="disburseTournamentEscrow('${t.id}')" class="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1 cursor-not-allowed opacity-75" title="Monetary disbursements disabled pending compliance">
+                                            <i class="fa-solid fa-lock"></i> Payouts Locked
                                         </button>
                                         <button onclick="openPostponeModal('${t.id}', '${(t.title || '').replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-lg bg-cyber-card border border-amber-500/40 text-amber-300 hover:bg-amber-500/20 text-xs font-bold transition-all">
                                             <i class="fa-solid fa-calendar-plus mr-1"></i> Postpone
                                         </button>
                                         <button onclick="handleCancelTournament('${t.id}', '${(t.title || '').replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-lg bg-cyber-card border border-red-500/40 text-red-400 hover:bg-red-500/20 text-xs font-bold transition-all">
-                                            <i class="fa-solid fa-ban mr-1"></i> Cancel &amp; Refund
+                                            <i class="fa-solid fa-ban mr-1"></i> Cancel Bracket
                                         </button>
                                     ` : isCompleted ? `
                                         <span class="px-3 py-1.5 rounded-lg bg-green-500/20 text-green-400 border border-green-500/40 text-xs font-bold">
-                                            <i class="fa-solid fa-check-double mr-1"></i> Escrow Disbursed
+                                            <i class="fa-solid fa-check-double mr-1"></i> Bracket Completed
                                         </span>
                                     ` : `
                                         <span class="text-xs text-red-400 font-bold">Cancelled &amp; 100% Refunded</span>
@@ -8545,25 +8915,8 @@ function advanceTournamentRound(tournamentId) {
 }
 
 function disburseTournamentEscrow(tournamentId) {
-    playCyberSound('click');
-    const t = (state.tournaments || []).find(x => x.id === tournamentId);
-    if (!t) return;
-
-    t.status = "COMPLETED";
-    t.current_round = "Completed";
-    t.urgency_tag = "💰 ESCROW PAID";
-
-    const winnerPrize = Math.round(t.prize_pool || 50000);
-
-    try {
-        localStorage.setItem("nexus_tournaments", JSON.stringify(state.tournaments));
-    } catch (e) {}
-
-    playCyberSound('success');
-    updateHeaderProfile();
-    showToast(`🎉 Escrow Disbursed: ₹${winnerPrize.toLocaleString('en-IN')} allocated to Tournament Champions ledger!`, "success");
-    loadAdminTournamentsTab();
-    renderTournaments('all');
+    playCyberSound('error');
+    showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
 }
 
 async function openRosterModal(tournamentId) {
@@ -8794,12 +9147,12 @@ async function loadAdminCreateEventsTab() {
                             </select>
                         </div>
                         <div class="space-y-1">
-                            <label class="text-xs font-bold text-gray-300">Entry Fee (₹ INR)</label>
-                            <input type="number" id="adm-tourn-fee" required min="0" value="250" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs font-mono text-cyan-400 focus:outline-none focus:border-cyan-400">
+                            <label class="text-xs font-bold text-gray-300">Entry Fee (Locked: ₹0)</label>
+                            <input type="number" id="adm-tourn-fee" required min="0" value="0" readonly class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs font-mono text-amber-300 cursor-not-allowed opacity-75">
                         </div>
                         <div class="space-y-1">
-                            <label class="text-xs font-bold text-gray-300">Prize Pool (₹ INR)</label>
-                            <input type="number" id="adm-tourn-prize" required min="0" value="50000" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs font-mono text-amber-400 focus:outline-none focus:border-cyan-400">
+                            <label class="text-xs font-bold text-gray-300">Tournament Preview — No Entry Fee</label>
+                            <input type="number" id="adm-tourn-prize" required min="0" value="0" readonly class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs font-mono text-amber-300 cursor-not-allowed opacity-75">
                         </div>
                         <div class="space-y-1">
                             <label class="text-xs font-bold text-gray-300">Max Slots</label>
@@ -9571,11 +9924,8 @@ function exportEsportsDatabaseBackup() {
         user_session: state.user,
         wallet_balance: state.walletBalance,
         nexus_coins: state.nexusCoins,
-        escrow_vault: {
-            total_escrow_inr: 185400,
-            platform_commission_inr: 14250,
-            total_disbursed_inr: 450000
-        }
+        financial_transactions_active: false,
+        financial_lock_detail: FRONTEND_FINANCIAL_LOCK_DETAIL
     };
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -9815,8 +10165,8 @@ async function loadAdminPaymentsTab() {
                             <h4 class="font-orbitron font-bold text-sm text-white">SETTLEMENT BANK ACCOUNT &amp; ESCROW DETAILS</h4>
                             <p class="text-xs text-gray-400">Platform tournament entrance fees and cashier deposits settle directly into this bank account.</p>
                         </div>
-                        <span class="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-green-500/20 text-green-400 border border-green-500/40 flex items-center gap-1">
-                            <i class="fa-solid fa-shield-halved"></i> RBI Escrow Nodal Protected
+                        <span class="px-2.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
+                            <i class="fa-solid fa-lock"></i> Settlement Locked (Compliance)
                         </span>
                     </div>
 
@@ -9876,11 +10226,11 @@ async function loadAdminPaymentsTab() {
                             </div>
                         </div>
 
-                        <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-gray-300 flex items-start gap-2.5 leading-relaxed">
-                            <i class="fa-solid fa-circle-check text-emerald-400 mt-0.5 text-sm"></i>
+                        <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-gray-300 flex items-start gap-2.5 leading-relaxed">
+                            <i class="fa-solid fa-lock text-amber-400 mt-0.5 text-sm"></i>
                             <div>
-                                <strong class="text-white block">Automated Direct Payout &amp; Reconciliation Engine</strong>
-                                <span>Platform handles automated settlement with T+0 instant IMPS/NEFT transfers. Escrow balances remain isolated in compliance with RBI Payment Aggregator guidelines.</span>
+                                <strong class="text-white block">Settlement &amp; Payouts Disabled Pending Compliance</strong>
+                                <span>${FRONTEND_FINANCIAL_LOCK_DETAIL} Bank settlement configuration is locked in read-only mode.</span>
                             </div>
                         </div>
 
@@ -10298,8 +10648,8 @@ async function loadAdminPulseTab() {
             open_tickets: 0,
             connected_screens: 1,
             recent_audit_logs: [
-                { action: "SYSTEM_INITIALIZE", details: "Nexus Arena v3.2 Engine Initialized on Google Firebase Hosting", created_at: new Date().toISOString() },
-                { action: "ESCROW_VAULT_AUDIT", details: "Double-Entry Ledger Verified: Zero Discrepancies", created_at: new Date(Date.now() - 3600000).toISOString() }
+                { action: "SYSTEM_INITIALIZE", details: "Nexus Arena Engine Initialized (Read-Only Telemetry Fallback)", created_at: new Date().toISOString() },
+                { action: "FINANCIAL_LOCK_ENFORCED", details: FRONTEND_FINANCIAL_LOCK_DETAIL, created_at: new Date(Date.now() - 3600000).toISOString() }
             ]
         };
     }
@@ -10702,7 +11052,9 @@ updateEsportsClocks();
 
 function scrollToTopSmooth() {
     playCyberSound('click');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 }
 
 // ==========================================
@@ -10791,22 +11143,51 @@ const DEFAULT_SECTIONS_DELEGATION = {
 
 async function loadAdminDelegationsTab() {
     const container = document.getElementById("admin-tab-container");
+    if (!container) return;
+
     let data = null;
     try {
         const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
         const res = await fetch("/api/admin/delegations", { headers });
-        if (res.ok) data = await res.json();
-    } catch (e) {}
-
-    if (!data) {
-        try {
-            const cached = localStorage.getItem("nexus_delegations");
-            data = cached ? JSON.parse(cached) : DEFAULT_SECTIONS_DELEGATION;
-        } catch (e) {
-            data = DEFAULT_SECTIONS_DELEGATION;
+        if (!res.ok) {
+            let detailMsg = '';
+            try {
+                const ct = res.headers ? (res.headers.get("content-type") || "") : "";
+                if (ct.includes("application/json")) {
+                    const errJson = await res.json();
+                    detailMsg = (errJson && (errJson.detail || errJson.message)) || '';
+                }
+            } catch (_) {}
+            renderAdminAuthErrorPanel(container, "Section Delegations", res.status, detailMsg);
+            return;
         }
+        data = await res.json();
+    } catch (e) {
+        container.innerHTML = `
+            <div id="delegations-network-error" class="p-8 rounded-2xl bg-red-950/30 border border-red-500/40 text-center space-y-4">
+                <div class="w-14 h-14 mx-auto rounded-2xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-400 text-2xl">
+                    <i class="fa-solid fa-wifi"></i>
+                </div>
+                <div class="space-y-1">
+                    <h4 class="font-orbitron font-bold text-base text-red-300 uppercase tracking-wider">Delegations Service Unavailable</h4>
+                    <p class="text-xs text-gray-300 max-w-md mx-auto">Unable to reach the server to load live section delegation records. Local fallback data is disabled to fail closed.</p>
+                </div>
+                <button onclick="loadAdminDelegationsTab()" class="px-4 py-2 rounded-xl bg-cyber-card border border-cyber-border hover:border-cyan-400 text-xs font-bold text-gray-200 inline-flex items-center gap-1.5 cursor-pointer">
+                    <i class="fa-solid fa-rotate text-cyan-400"></i> Retry
+                </button>
+            </div>
+        `;
+        return;
     }
-    cachedCandidateManagers = data.candidate_managers || [];
+
+    if (!data || typeof data !== 'object') {
+        renderAdminAuthErrorPanel(container, "Section Delegations", 503, "Invalid delegation payload returned by server.");
+        return;
+    }
+
+    const sections = Array.isArray(data.sections) ? data.sections : [];
+    const isMain = isMainAdminUser();
+    cachedCandidateManagers = Array.isArray(data.candidate_managers) ? data.candidate_managers : [];
 
     container.innerHTML = `
         <div class="space-y-6">
@@ -10815,7 +11196,7 @@ async function loadAdminDelegationsTab() {
                 <div class="space-y-1">
                     <div class="flex items-center gap-2">
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-500/20 text-cyan-400 border border-cyan-500/40">SECTION GOVERNANCE</span>
-                        <span class="text-xs text-gray-400 font-mono">4 CORE ENTERPRISE DIVISIONS</span>
+                        <span class="text-xs text-gray-400 font-mono">${sections.length} ENTERPRISE DIVISIONS</span>
                     </div>
                     <h4 class="font-orbitron font-bold text-lg text-white">CO-ADMIN ROLES &amp; SECTION DELEGATION</h4>
                     <p class="text-xs text-gray-300 max-w-2xl">
@@ -10829,9 +11210,18 @@ async function loadAdminDelegationsTab() {
                 </div>
             </div>
 
-            <!-- 4 Sections Cards Grid -->
+            ${sections.length === 0 ? `
+                <div id="delegations-empty-state" class="p-8 rounded-2xl bg-cyber-dark/80 border border-cyber-border text-center space-y-2">
+                    <div class="w-12 h-12 mx-auto rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400 text-xl">
+                        <i class="fa-solid fa-folder-open"></i>
+                    </div>
+                    <h5 class="font-orbitron font-bold text-sm text-white uppercase">No Section Delegations Configured</h5>
+                    <p class="text-xs text-gray-400">The server returned zero delegated platform divisions. No cached or default fallback records are displayed.</p>
+                </div>
+            ` : `
+            <!-- Sections Cards Grid -->
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                ${data.sections.map(sec => `
+                ${sections.map(sec => `
                     <div id="delegation-card-${sec.section_key}" class="p-6 rounded-2xl bg-cyber-dark/80 border ${sec.status === 'ACTIVE' ? 'border-cyber-border' : 'border-amber-500/50'} space-y-5 transition-all shadow-xl hover:border-cyan-500/40 relative">
                         <!-- Header -->
                         <div class="flex items-start justify-between gap-3 border-b border-cyber-border/70 pb-3">
@@ -10840,13 +11230,19 @@ async function loadAdminDelegationsTab() {
                                     0${sec.section_number}
                                 </div>
                                 <div>
-                                    <h5 class="font-orbitron font-bold text-sm text-white">${sec.section_name}</h5>
-                                    <p class="text-[11px] text-gray-400 font-rajdhani line-clamp-1">${sec.description}</p>
+                                    <h5 class="font-orbitron font-bold text-sm text-white">${escapeHtml(sec.section_name || '')}</h5>
+                                    <p class="text-[11px] text-gray-400 font-rajdhani line-clamp-1">${escapeHtml(sec.description || '')}</p>
                                 </div>
                             </div>
-                            <button onclick="toggleSectionStatus('${sec.section_key}')" class="px-2.5 py-1 rounded-full text-[10px] font-mono font-bold cursor-pointer transition-all ${sec.status === 'ACTIVE' ? 'bg-green-500/20 text-green-400 border border-green-500/40 hover:bg-green-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'}">
-                                ${sec.status === 'ACTIVE' ? '● ACTIVE' : '● MAINTENANCE'} (Toggle)
-                            </button>
+                            ${isMain ? `
+                                <button onclick="toggleSectionStatus('${sec.section_key}')" class="px-2.5 py-1 rounded-full text-[10px] font-mono font-bold cursor-pointer transition-all ${sec.status === 'ACTIVE' ? 'bg-green-500/20 text-green-400 border border-green-500/40 hover:bg-green-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'}">
+                                    ${sec.status === 'ACTIVE' ? '● ACTIVE' : '● MAINTENANCE'} (Toggle)
+                                </button>
+                            ` : `
+                                <span class="px-2.5 py-1 rounded-full text-[10px] font-mono font-bold ${sec.status === 'ACTIVE' ? 'bg-green-500/20 text-green-400 border border-green-500/40' : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'}">
+                                    ${sec.status === 'ACTIVE' ? '● ACTIVE' : '● MAINTENANCE'}
+                                </span>
+                            `}
                         </div>
 
                         <!-- Current Delegation Status -->
@@ -10855,59 +11251,73 @@ async function loadAdminDelegationsTab() {
                                 <span class="text-gray-400 font-medium">Assigned Co-Admin:</span>
                                 <span class="font-bold text-amber-300 flex items-center gap-1.5">
                                     <i class="fa-solid fa-user-shield text-cyan-400 text-xs"></i>
-                                    ${sec.assigned_username || '<span class="text-gray-500">Unassigned</span>'}
+                                    ${sec.assigned_username ? escapeHtml(sec.assigned_username) : '<span class="text-gray-500">Unassigned</span>'}
                                 </span>
                             </div>
                             <div class="flex items-center justify-between text-xs">
                                 <span class="text-gray-400 font-medium">Manager Title:</span>
-                                <span class="font-bold text-gray-200 text-right text-[11px]">${sec.assigned_manager_title}</span>
+                                <span class="font-bold text-gray-200 text-right text-[11px]">${escapeHtml(sec.assigned_manager_title || '')}</span>
                             </div>
                             <div class="text-[11px] text-gray-400 pt-1 border-t border-cyber-border/60">
-                                <strong class="text-gray-300">SOP Responsibilities:</strong> ${sec.responsibilities}
+                                <strong class="text-gray-300">SOP Responsibilities:</strong> ${escapeHtml(sec.responsibilities || '')}
                             </div>
                         </div>
 
-                        <!-- Assignment Form Controls -->
-                        <div class="space-y-3 pt-1">
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <div class="space-y-1">
-                                    <label class="text-[10px] font-bold text-gray-400 uppercase">Delegate To User</label>
-                                    <select id="assign-user-${sec.section_key}" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-cyan-400">
-                                        ${cachedCandidateManagers.map(u => `
-                                            <option value="${u.username}" ${u.username === sec.assigned_username ? 'selected' : ''}>
-                                                ${u.username} (${u.role})
-                                            </option>
-                                        `).join('')}
-                                    </select>
+                        ${isMain ? `
+                            <!-- Assignment Form Controls (SUPERADMIN Only) -->
+                            <div class="space-y-3 pt-1">
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div class="space-y-1">
+                                        <label class="text-[10px] font-bold text-gray-400 uppercase">Delegate To User</label>
+                                        <select id="assign-user-${sec.section_key}" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-cyan-400">
+                                            ${cachedCandidateManagers.map(u => `
+                                                <option value="${escapeHtml(u.username || '')}" ${u.username === sec.assigned_username ? 'selected' : ''}>
+                                                    ${escapeHtml(u.username || '')} (${escapeHtml(u.role || '')})
+                                                </option>
+                                            `).join('')}
+                                        </select>
+                                    </div>
+                                    <div class="space-y-1">
+                                        <label class="text-[10px] font-bold text-gray-400 uppercase">Executive Role Title</label>
+                                        <input type="text" id="assign-title-${sec.section_key}" value="${escapeHtml(sec.assigned_manager_title || '')}" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-cyan-400">
+                                    </div>
                                 </div>
+
                                 <div class="space-y-1">
-                                    <label class="text-[10px] font-bold text-gray-400 uppercase">Executive Role Title</label>
-                                    <input type="text" id="assign-title-${sec.section_key}" value="${sec.assigned_manager_title}" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-cyan-400">
+                                    <label class="text-[10px] font-bold text-gray-400 uppercase">Key Responsibilities (SOP)</label>
+                                    <input type="text" id="assign-resp-${sec.section_key}" value="${escapeHtml(sec.responsibilities || '')}" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-cyan-400">
+                                </div>
+
+                                <div class="flex items-center justify-between pt-2">
+                                    <span class="text-[10px] text-gray-500 font-mono">Updated: ${sec.updated_at ? new Date(sec.updated_at).toLocaleDateString() : 'N/A'}</span>
+                                    <button onclick="saveSectionDelegation('${sec.section_key}')" class="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-rajdhani font-black text-xs uppercase tracking-wider glow-cyan transition-all flex items-center gap-1.5 shadow cursor-pointer">
+                                        <i class="fa-solid fa-floppy-disk"></i>
+                                        <span>Save Assignment</span>
+                                    </button>
                                 </div>
                             </div>
-
-                            <div class="space-y-1">
-                                <label class="text-[10px] font-bold text-gray-400 uppercase">Key Responsibilities (SOP)</label>
-                                <input type="text" id="assign-resp-${sec.section_key}" value="${sec.responsibilities}" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-cyan-400">
+                        ` : `
+                            <div class="pt-2 border-t border-cyber-border/50 flex items-center justify-between text-[11px] text-gray-400">
+                                <span><i class="fa-solid fa-lock text-amber-400 mr-1"></i>Master Admin (SUPERADMIN) authority required to edit delegations.</span>
+                                <span class="text-[10px] text-gray-500 font-mono">Updated: ${sec.updated_at ? new Date(sec.updated_at).toLocaleDateString() : 'N/A'}</span>
                             </div>
-
-                            <div class="flex items-center justify-between pt-2">
-                                <span class="text-[10px] text-gray-500 font-mono">Updated: ${new Date(sec.updated_at).toLocaleDateString()}</span>
-                                <button onclick="saveSectionDelegation('${sec.section_key}')" class="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-rajdhani font-black text-xs uppercase tracking-wider glow-cyan transition-all flex items-center gap-1.5 shadow cursor-pointer">
-                                    <i class="fa-solid fa-floppy-disk"></i>
-                                    <span>Save Assignment</span>
-                                </button>
-                            </div>
-                        </div>
+                        `}
                     </div>
                 `).join('')}
             </div>
+            `}
         </div>
     `;
 }
 
 async function saveSectionDelegation(sectionKey) {
     playCyberSound('click');
+    if (!isMainAdminUser()) {
+        playCyberSound('error');
+        showToast("⛔ Master Administrator authority required to assign section delegations.", "error");
+        return;
+    }
+
     const userSelect = document.getElementById(`assign-user-${sectionKey}`);
     const titleInput = document.getElementById(`assign-title-${sectionKey}`);
     const respInput = document.getElementById(`assign-resp-${sectionKey}`);
@@ -10923,56 +11333,74 @@ async function saveSectionDelegation(sectionKey) {
             "Content-Type": "application/json",
             ...(state.token ? { "Authorization": `Bearer ${state.token}` } : {})
         };
-        await fetch("/api/admin/delegations/assign", {
+        const res = await fetch("/api/admin/delegations/assign", {
             method: "POST",
             headers,
             body: JSON.stringify({ section_key: sectionKey, assigned_username, assigned_manager_title, responsibilities })
         });
-    } catch (e) {}
-
-    // Fallback sync to local state
-    let data = DEFAULT_SECTIONS_DELEGATION;
-    try {
-        const cached = localStorage.getItem("nexus_delegations");
-        if (cached) data = JSON.parse(cached);
-    } catch (e) {}
-    const sec = data.sections.find(s => s.section_key === sectionKey);
-    if (sec) {
-        sec.assigned_username = assigned_username;
-        sec.assigned_manager_title = assigned_manager_title;
-        sec.responsibilities = responsibilities || sec.responsibilities;
-        sec.updated_at = new Date().toISOString();
-        try { localStorage.setItem("nexus_delegations", JSON.stringify(data)); } catch (e) {}
+        if (!res.ok) {
+            let detail = `Failed to assign delegation (HTTP ${res.status})`;
+            try {
+                const err = await res.json();
+                if (err && err.detail) detail = err.detail;
+            } catch (_) {}
+            playCyberSound('error');
+            showToast(detail, "error");
+            return;
+        }
+    } catch (e) {
+        playCyberSound('error');
+        showToast("Network error: unable to save delegation assignment.", "error");
+        return;
     }
 
+    playCyberSound('success');
     showToast(`Section successfully delegated to ${assigned_username}!`, "success");
-    loadAdminDelegationsTab();
+    await loadAdminDelegationsTab();
     loadHomepageSections();
 }
 
 async function toggleSectionStatus(sectionKey) {
     playCyberSound('click');
+    if (!isMainAdminUser()) {
+        playCyberSound('error');
+        showToast("⛔ Master Administrator authority required to toggle section status.", "error");
+        return;
+    }
+
+    let updatedStatus = null;
+    let updatedName = sectionKey;
     try {
         const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
-        await fetch(`/api/admin/delegations/toggle-status?section_key=${encodeURIComponent(sectionKey)}`, {
+        const res = await fetch(`/api/admin/delegations/toggle-status?section_key=${encodeURIComponent(sectionKey)}`, {
             method: "POST",
             headers
         });
-    } catch (e) {}
-
-    let data = DEFAULT_SECTIONS_DELEGATION;
-    try {
-        const cached = localStorage.getItem("nexus_delegations");
-        if (cached) data = JSON.parse(cached);
-    } catch (e) {}
-    const sec = data.sections.find(s => s.section_key === sectionKey);
-    if (sec) {
-        sec.status = sec.status === "ACTIVE" ? "MAINTENANCE" : "ACTIVE";
-        try { localStorage.setItem("nexus_delegations", JSON.stringify(data)); } catch (e) {}
-        showToast(`Section ${sec.section_name} set to ${sec.status}`, "info");
+        if (!res.ok) {
+            let detail = `Failed to toggle section status (HTTP ${res.status})`;
+            try {
+                const err = await res.json();
+                if (err && err.detail) detail = err.detail;
+            } catch (_) {}
+            playCyberSound('error');
+            showToast(detail, "error");
+            return;
+        }
+        try {
+            const payload = await res.json();
+            if (payload && payload.section) {
+                updatedStatus = payload.section.status || updatedStatus;
+                updatedName = payload.section.section_name || updatedName;
+            }
+        } catch (_) {}
+    } catch (e) {
+        playCyberSound('error');
+        showToast("Network error: unable to update section status.", "error");
+        return;
     }
 
-    loadAdminDelegationsTab();
+    showToast(updatedStatus ? `Section ${updatedName} set to ${updatedStatus}` : `Section ${updatedName} status updated`, "info");
+    await loadAdminDelegationsTab();
     loadHomepageSections();
 }
 
@@ -10991,15 +11419,19 @@ async function loadAdminRolesTab() {
 
     // 1. Fetch or get roles
     let customRoles = getCustomRoleLevels();
+    const authHeaders = isValidAuthToken(state.token) ? { "Authorization": `Bearer ${state.token}` } : {};
     try {
-        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
-        const res = await fetch("/api/admin/roles", { headers });
+        const res = await fetch("/api/admin/roles", { headers: authHeaders });
         if (res.ok) {
             const data = await res.json();
             if (data.custom_roles && Array.isArray(data.custom_roles)) {
                 customRoles = data.custom_roles;
                 saveCustomRoleLevels(customRoles);
             }
+        } else if (res.status === 401 || res.status === 403 || res.status === 503) {
+            const errData = await res.json().catch(() => ({}));
+            renderAdminAuthErrorPanel(container, "Role & Authority Matrix", res.status, errData.detail || errData.message);
+            return;
         }
     } catch (e) {}
 
@@ -11008,10 +11440,13 @@ async function loadAdminRolesTab() {
     // 2. Fetch or load gamers list
     let gamers = [];
     try {
-        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
-        const res = await fetch("/api/admin/users", { headers });
+        const res = await fetch("/api/admin/users", { headers: authHeaders });
         if (res.ok) {
             gamers = await res.json();
+        } else if (res.status === 401 || res.status === 403 || res.status === 503) {
+            const errData = await res.json().catch(() => ({}));
+            renderAdminAuthErrorPanel(container, "Role & Authority Matrix", res.status, errData.detail || errData.message);
+            return;
         }
     } catch (e) {}
 
@@ -11216,7 +11651,7 @@ async function loadAdminRolesTab() {
                 <!-- Gamers Promotion Table / Cards -->
                 <div class="space-y-3" id="gamer-role-cards-container">
                     ${gamers.map(g => {
-                        const isTargetWolfy = (g.role || '').toUpperCase() === 'ADMIN' || (g.role || '').toUpperCase() === 'SUPERADMIN';
+                        const isTargetWolfy = (g.role || '').toUpperCase() === 'SUPERADMIN';
                         const currentRole = (g.role || 'PLAYER').toUpperCase();
                         const rMeta = findRoleMetadata(currentRole);
                         const bCls = colorBadgeMap[rMeta.badge_color] || colorBadgeMap.cyan;
@@ -11302,9 +11737,144 @@ async function loadAdminRolesTab() {
     `;
 }
 
+const _adminActionLocks = new Set();
+
+function validateAdminAuthSession() {
+    if (!isValidAuthToken(state.token)) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Administrator authentication token missing or expired. Please sign in again.", "error");
+        return false;
+    }
+    return true;
+}
+
+function validateAdminPasswordPolicy(password) {
+    const pw = typeof password === "string" ? password : "";
+    if (!pw || pw.length < 15) {
+        return { valid: false, message: "Administrator password must be at least 15 characters long." };
+    }
+    const pwLower = pw.toLowerCase().trim();
+    const defaultAdminTerm = ["adm", "in123"].join("");
+    const commonAdminExact = [
+        "password123", "password123!", "admin123456", "admin@123456", "qwerty123456",
+        "qwerty123456!", "123456789012", "nexusarena123", "nexusarena2026", "wolfy123456!",
+        "gamingarena123", "letmein123456", "welcome123456", "ilovegaming123"
+    ];
+    const blockedSubstrings = [defaultAdminTerm, "password123", "nexusarena", "qwerty123"];
+    if (commonAdminExact.includes(pwLower) || blockedSubstrings.some(term => pwLower.includes(term))) {
+        return { valid: false, message: "Administrator password contains a common dictionary or guessable term. Choose a high-entropy passphrase." };
+    }
+    if (new Set(pw).size < 4) {
+        return { valid: false, message: "Administrator password lacks sufficient character diversity (at least 4 unique characters required)." };
+    }
+    if (pwLower.includes("12345678") || pwLower.includes("87654321")) {
+        return { valid: false, message: "Administrator password contains an insecure sequential pattern." };
+    }
+    const hasUpper = /[A-Z]/.test(pw);
+    const hasLower = /[a-z]/.test(pw);
+    const hasDigit = /[0-9]/.test(pw);
+    const hasSymbol = /[^A-Za-z0-9]/.test(pw);
+    const diversityCount = (hasUpper ? 1 : 0) + (hasLower ? 1 : 0) + (hasDigit ? 1 : 0) + (hasSymbol ? 1 : 0);
+    if (pw.length < 24 && diversityCount < 2) {
+        return { valid: false, message: "Administrator password must include at least two character classes (uppercase, lowercase, numbers, or symbols)." };
+    }
+    return { valid: true, message: "Administrator password meets high-assurance security criteria." };
+}
+
+async function runAdminMutation({
+    lockKey,
+    url,
+    method = "POST",
+    body = undefined,
+    buttonEl = null,
+    busyLabel = "Saving...",
+    statusMessages = {},
+    fallbackError = "Administrator operation failed.",
+    requireSuccessStatus = true
+}) {
+    if (_adminActionLocks.has(lockKey)) return { ok: false, locked: true };
+    if (!validateAdminAuthSession()) return { ok: false, unauthenticated: true };
+
+    _adminActionLocks.add(lockKey);
+    const origHtml = buttonEl ? buttonEl.innerHTML : "";
+    if (buttonEl) {
+        buttonEl.disabled = true;
+        buttonEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin mr-1"></i> ${busyLabel}`;
+    }
+
+    try {
+        const headers = { "Authorization": `Bearer ${state.token}` };
+        const fetchOpts = { method, headers };
+        if (body !== undefined) {
+            headers["Content-Type"] = "application/json";
+            fetchOpts.body = JSON.stringify(body);
+        }
+
+        const res = await fetch(url, fetchOpts);
+        let data = {};
+        let malformed = false;
+        if (typeof res.json === "function") {
+            try {
+                data = await res.json();
+            } catch (parseErr) {
+                malformed = true;
+            }
+        } else {
+            malformed = true;
+        }
+
+        if (malformed || !data || typeof data !== "object" || Array.isArray(data)) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast("❌ Server returned a malformed response. No changes were applied.", "error");
+            return { ok: false, malformed: true, status: res.status };
+        }
+
+        if (!res.ok) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            const msg = extractHttpErrorMessage(
+                res,
+                data,
+                {
+                    401: "Session expired or invalid administrator credentials.",
+                    403: "Master Administrator authorization required for this action.",
+                    503: "Governance or backend security service unavailable.",
+                    ...statusMessages
+                },
+                fallbackError
+            );
+            showToast(`❌ ${msg}`, "error");
+            return { ok: false, status: res.status, data };
+        }
+
+        if (requireSuccessStatus && data.status !== "SUCCESS" && data.status !== "NOOP") {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast("❌ Server did not confirm completion. Previous state preserved.", "error");
+            return { ok: false, malformed: true, status: res.status, data };
+        }
+
+        return { ok: true, status: res.status, data };
+    } catch (err) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("❌ Network error communicating with server. No changes were saved.", "error");
+        return { ok: false, networkError: true };
+    } finally {
+        _adminActionLocks.delete(lockKey);
+        if (buttonEl) {
+            buttonEl.disabled = false;
+            buttonEl.innerHTML = origHtml;
+        }
+    }
+}
+
 async function handleCreateCustomRole(e) {
-    if (e) e.preventDefault();
-    playCyberSound('click');
+    if (e && e.preventDefault) e.preventDefault();
+    if (typeof playCyberSound === 'function') playCyberSound('click');
+
+    if (!isMainAdminUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⛔ Supreme Authority Required: Only Master Administrator can create custom role levels.", "error");
+        return null;
+    }
 
     const keyInput = document.getElementById("role-new-key");
     const titleInput = document.getElementById("role-new-title");
@@ -11314,7 +11884,7 @@ async function handleCreateCustomRole(e) {
     const orgCheck = document.getElementById("role-perm-organize");
     const arbCheck = document.getElementById("role-perm-arbitrate");
 
-    if (!keyInput || !titleInput) return;
+    if (!keyInput || !titleInput) return null;
 
     const rawKey = keyInput.value.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '');
     const title = titleInput.value.trim();
@@ -11326,17 +11896,22 @@ async function handleCreateCustomRole(e) {
 
     if (!rawKey || rawKey.length < 2) {
         showToast("Role key must be at least 2 alphanumeric characters.", "error");
-        return;
+        return null;
+    }
+
+    if (!title || title.length < 2) {
+        showToast("Display title must be at least 2 characters.", "error");
+        return null;
     }
 
     if (DEFAULT_BUILTIN_ROLES.some(r => r.role_key === rawKey)) {
         showToast(`'${rawKey}' is a reserved built-in system role.`, "error");
-        return;
+        return null;
     }
 
     const payload = {
         role_key: rawKey,
-        title: title || rawKey,
+        title: title,
         badge_color: badgeColor,
         description: description,
         can_access_admin: can_access_admin,
@@ -11345,160 +11920,111 @@ async function handleCreateCustomRole(e) {
         can_manage_users: false
     };
 
-    // 1. Try server API
-    try {
-        const headers = {
-            "Content-Type": "application/json",
-            ...(state.token ? { "Authorization": `Bearer ${state.token}` } : {})
-        };
-        const res = await fetch("/api/admin/roles", {
-            method: "POST",
-            headers,
-            body: JSON.stringify(payload)
-        });
-        if (!res.ok) {
-            const err = await res.json();
-            showToast(err.detail || "Failed to create custom role on server.", "error");
+    const formEl = (e && e.target && typeof e.target.querySelector === 'function') ? e.target : null;
+    const submitBtn = formEl ? formEl.querySelector("button[type='submit']") : null;
+
+    const result = await runAdminMutation({
+        lockKey: "create_custom_role",
+        url: "/api/admin/roles",
+        method: "POST",
+        body: payload,
+        buttonEl: submitBtn,
+        busyLabel: "Establishing...",
+        fallbackError: "Failed to create custom role on server."
+    });
+
+    if (!result.ok || !result.data || !result.data.role || !result.data.role.role_key) {
+        if (result.ok) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast("❌ Server did not return a confirmed role record.", "error");
         }
-    } catch (e) {}
+        return null;
+    }
 
-    // 2. Persist to local storage
-    const customRoles = getCustomRoleLevels();
-    const existingIdx = customRoles.findIndex(r => r.role_key === rawKey);
-    const newRoleObj = {
-        ...payload,
-        icon: badgeColor === 'rose' ? 'fa-scale-balanced' : (badgeColor === 'purple' ? 'fa-video' : (badgeColor === 'amber' ? 'fa-star' : 'fa-trophy')),
-        created_by: (state.user && state.user.username) ? state.user.username : 'admin',
-        created_at: new Date().toISOString()
+    const confirmedRole = {
+        ...result.data.role,
+        icon: badgeColor === 'rose' ? 'fa-scale-balanced' : (badgeColor === 'purple' ? 'fa-video' : (badgeColor === 'amber' ? 'fa-star' : 'fa-trophy'))
     };
-
+    const customRoles = getCustomRoleLevels();
+    const existingIdx = customRoles.findIndex(r => r.role_key === confirmedRole.role_key);
     if (existingIdx !== -1) {
-        customRoles[existingIdx] = newRoleObj;
+        customRoles[existingIdx] = confirmedRole;
     } else {
-        customRoles.push(newRoleObj);
+        customRoles.push(confirmedRole);
     }
     saveCustomRoleLevels(customRoles);
 
-    playCyberSound('success');
-    showToast(`✓ Custom role level '${title}' (${rawKey}) established successfully!`, "success");
-    loadAdminRolesTab();
+    if (typeof playCyberSound === 'function') playCyberSound('success');
+    showToast(result.data.message || `✓ Custom role level '${confirmedRole.title}' (${confirmedRole.role_key}) established!`, "success");
+    if (typeof loadAdminRolesTab === 'function') await loadAdminRolesTab();
+    return confirmedRole;
 }
 
 async function handleDeleteCustomRole(roleKey) {
-    playCyberSound('click');
+    if (typeof playCyberSound === 'function') playCyberSound('click');
+    if (!isMainAdminUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⛔ Supreme Authority Required: Only Master Administrator can delete custom roles.", "error");
+        return false;
+    }
     if (!confirm(`Are you sure you want to delete custom role level '${roleKey}'? Any gamers with this role will be reassigned to PLAYER level.`)) {
-        return;
+        return false;
     }
 
-    try {
-        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
-        await fetch(`/api/admin/roles/${encodeURIComponent(roleKey)}`, {
-            method: "DELETE",
-            headers
-        });
-    } catch (e) {}
+    const reasonInput = prompt(`Enter audit reason for deleting role '${roleKey}' (minimum 3 characters):`, "Obsolete custom role level");
+    if (reasonInput === null) return false;
+    const cleanReason = reasonInput.trim();
+    if (cleanReason.length < 3) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("A meaningful reason (minimum 3 characters) is required to delete a custom role.", "error");
+        return false;
+    }
 
-    let customRoles = getCustomRoleLevels();
-    customRoles = customRoles.filter(r => r.role_key !== roleKey);
+    const result = await runAdminMutation({
+        lockKey: `delete_custom_role:${roleKey}`,
+        url: `/api/admin/roles/${encodeURIComponent(roleKey)}?reason=${encodeURIComponent(cleanReason)}`,
+        method: "DELETE",
+        body: { reason: cleanReason },
+        statusMessages: { 404: `Role '${roleKey}' was not found on the server.` },
+        fallbackError: `Failed to delete role level '${roleKey}'.`
+    });
+
+    if (!result.ok) {
+        return false;
+    }
+
+    const deletedKey = result.data.role_key || roleKey;
+    const customRoles = getCustomRoleLevels().filter(r => r.role_key !== deletedKey);
     saveCustomRoleLevels(customRoles);
 
-    // Reassign registered gamers with this role to PLAYER
-    try {
-        let reg = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        let changed = false;
-        reg.forEach(u => {
-            if (u.role === roleKey) {
-                u.role = 'PLAYER';
-                u.custom_title = null;
-                changed = true;
-            }
-        });
-        if (changed) {
-            localStorage.setItem("nexus_registered_gamers", JSON.stringify(reg));
-        }
-    } catch (e) {}
-
-    playCyberSound('success');
-    showToast(`Role level '${roleKey}' deleted. Associated users set to PLAYER.`, "info");
-    loadAdminRolesTab();
+    if (typeof playCyberSound === 'function') playCyberSound('success');
+    showToast(result.data.message || `Role level '${deletedKey}' deleted.`, "info");
+    if (typeof loadAdminRolesTab === 'function') await loadAdminRolesTab();
+    return true;
 }
 
 async function updateGamerRole(userId, username) {
-    playCyberSound('click');
+    if (typeof playCyberSound === 'function') playCyberSound('click');
     if (!isMainAdminUser()) {
-        playCyberSound('error');
+        if (typeof playCyberSound === 'function') playCyberSound('error');
         showToast("⛔ Supreme Authority Required: Only Master Administrator can promote or demote users.", "error");
-        return;
+        return null;
     }
 
     if (username.toLowerCase() === 'admin' || (state.user && username.toLowerCase() === state.user.username.toLowerCase())) {
-        playCyberSound('error');
+        if (typeof playCyberSound === 'function') playCyberSound('error');
         showToast("⚠️ Master Admin is protected and cannot be demoted.", "error");
-        return;
+        return null;
     }
 
     const selectEl = document.getElementById(`select-role-${userId}`);
     const titleEl = document.getElementById(`input-title-${userId}`);
-    if (!selectEl) return;
+    if (!selectEl) return null;
 
     const newRole = selectEl.value;
     const customTitle = titleEl ? titleEl.value.trim() : null;
 
-    // 1. Try server API
-    try {
-        const headers = {
-            "Content-Type": "application/json",
-            ...(state.token ? { "Authorization": `Bearer ${state.token}` } : {})
-        };
-        await fetch(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ role: newRole, custom_title: customTitle })
-        });
-    } catch (e) {}
-
-    // 2. Sync to local storage
-    try {
-        let regGamers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        let found = false;
-        regGamers.forEach(rg => {
-            if ((rg.username && rg.username.toLowerCase() === username.toLowerCase()) || rg.id === userId) {
-                rg.role = newRole;
-                rg.custom_title = customTitle;
-                found = true;
-            }
-        });
-        if (!found) {
-            regGamers.push({
-                id: userId,
-                username: username,
-                role: newRole,
-                custom_title: customTitle
-            });
-        }
-        localStorage.setItem("nexus_registered_gamers", JSON.stringify(regGamers));
-    } catch (e) {}
-
-    // 3. If currently logged in user is the modified user, update active session state
-    if (state.user && state.user.username.toLowerCase() === username.toLowerCase()) {
-        state.user.role = newRole;
-        state.user.custom_title = customTitle;
-        try {
-            localStorage.setItem("nexus_user", JSON.stringify(state.user));
-        } catch (e) {}
-        updateHeaderProfile();
-    }
-
-    playCyberSound('success');
-    const isDemote = newRole === 'PLAYER';
-    if (isDemote) {
-        showToast(`🔻 ${username} demoted to PLAYER level.`, "info");
-    } else {
-        showToast(`👑 ${username} PROMOTED to '${newRole}'${customTitle ? ` (${customTitle})` : ''}!`, "success");
-    }
-
-    loadAdminRolesTab();
-    loadHomepageSections();
+    return await executeUserRoleUpdate(userId, username, newRole, customTitle, { source: "roles" });
 }
 
 function filterGamerRoleTable() {
@@ -11566,12 +12092,18 @@ async function loadAdminUsersTab() {
     let delegationsData = null;
 
     try {
-        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
+        const headers = isValidAuthToken(state.token) ? { "Authorization": `Bearer ${state.token}` } : {};
         const [growthRes, usersRes, delegRes] = await Promise.allSettled([
             fetch("/api/admin/users/growth", { headers }),
             fetch("/api/admin/users", { headers }),
             fetch("/api/admin/delegations", { headers })
         ]);
+
+        if (usersRes.status === "fulfilled" && !usersRes.value.ok && (usersRes.value.status === 401 || usersRes.value.status === 403 || usersRes.value.status === 503)) {
+            const errData = await usersRes.value.json().catch(() => ({}));
+            renderAdminAuthErrorPanel(container, "Users Directory", usersRes.value.status, errData.detail || errData.message);
+            return;
+        }
 
         if (growthRes.status === "fulfilled" && growthRes.value.ok) {
             const ct = growthRes.value.headers ? (growthRes.value.headers.get("content-type") || "") : "";
@@ -11650,8 +12182,7 @@ async function loadAdminUsersTab() {
     }
 
     if (!delegationsData) {
-        try { delegationsData = JSON.parse(localStorage.getItem("nexus_admin_delegations") || "null"); } catch (e) {}
-        if (!delegationsData) delegationsData = DEFAULT_SECTIONS_DELEGATION;
+        delegationsData = { sections: [] };
     }
 
     if (!growth) {
@@ -12097,7 +12628,7 @@ function renderAdminUsersDirectoryRows(gamers, allRoles, isMain) {
     }
 
     return gamers.map(u => {
-        const isWolfy = (u.role || '').toUpperCase() === 'ADMIN' || (u.role || '').toUpperCase() === 'SUPERADMIN';
+        const isWolfy = (u.role || '').toUpperCase() === 'SUPERADMIN';
         const role = (u.role || 'PLAYER').toUpperCase();
         const roleColor = getRoleBadgeClass(role);
         const status = (u.status || 'ACTIVE').toUpperCase();
@@ -12282,9 +12813,9 @@ function filterAdminUsersDirectory() {
                 const rB = b.getAttribute("data-role") || "";
                 const uA = a.getAttribute("data-username") || "";
                 const uB = b.getAttribute("data-username") || "";
-                if (rA === "ADMIN" || rA === "SUPERADMIN") return -1;
-                if (rB === "ADMIN" || rB === "SUPERADMIN") return 1;
-                const score = r => (r === "ADMIN" ? 1 : (r === "CO_ADMIN" ? 2 : (r === "MODERATOR" ? 3 : 4)));
+                if (rA === "SUPERADMIN" && rB !== "SUPERADMIN") return -1;
+                if (rB === "SUPERADMIN" && rA !== "SUPERADMIN") return 1;
+                const score = r => (r === "SUPERADMIN" ? 0 : (r === "ADMIN" ? 1 : (r === "CO_ADMIN" ? 2 : (r === "MODERATOR" ? 3 : 4))));
                 return score(rA) - score(rB);
             }
         });
@@ -12322,110 +12853,115 @@ async function updateUserRoleFromDirectory(userId, username) {
     await executeUserRoleUpdate(userId, username, newRole, customTitle);
 }
 
-async function executeUserRoleUpdate(userId, username, newRole, customTitle) {
-    try {
-        const headers = {
-            "Content-Type": "application/json",
-            ...(state.token ? { "Authorization": `Bearer ${state.token}` } : {})
-        };
-        const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/role`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ role: newRole, custom_title: customTitle })
-        });
-        if (!res.ok) {
-            const err = await res.json();
-            showToast(err.detail || "Server error updating role", "error");
-        }
-    } catch (e) {}
+async function executeUserRoleUpdate(userId, username, newRole, customTitle, { source = "users" } = {}) {
+    if (!isMainAdminUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⛔ Supreme Authority Required: Only Master Administrator can modify user roles.", "error");
+        return null;
+    }
 
-    // Sync to local storage
-    try {
-        let regGamers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        let found = false;
-        regGamers.forEach(rg => {
-            if ((rg.username && rg.username.toLowerCase() === username.toLowerCase()) || rg.id === userId) {
-                rg.role = newRole;
-                rg.custom_title = customTitle;
-                found = true;
-            }
-        });
-        if (!found) {
-            regGamers.push({ id: userId, username: username, role: newRole, custom_title: customTitle });
-        }
-        localStorage.setItem("nexus_registered_gamers", JSON.stringify(regGamers));
-    } catch (e) {}
+    const result = await runAdminMutation({
+        lockKey: `user_role_update:${userId}`,
+        url: `/api/admin/users/${encodeURIComponent(userId)}/role`,
+        method: "POST",
+        body: { role: newRole, custom_title: customTitle, reason: "Administrative role update" },
+        statusMessages: { 404: `Target user '${username}' not found on server.` },
+        fallbackError: "Server error updating user role."
+    });
 
-    // If self, update active state
-    if (state.user && state.user.username.toLowerCase() === username.toLowerCase()) {
-        state.user.role = newRole;
-        state.user.custom_title = customTitle;
+    if (!result.ok) {
+        return null;
+    }
+
+    if (result.data.status === "NOOP") {
+        if (typeof playCyberSound === 'function') playCyberSound('click');
+        showToast(result.data.message || `${username} already holds role '${newRole}'.`, "info");
+        return result.data;
+    }
+
+    const serverUser = result.data.user || {};
+    const confirmedRole = serverUser.role || newRole;
+    const confirmedTitle = serverUser.custom_title !== undefined ? serverUser.custom_title : customTitle;
+
+    // Update active session only if confirmed self-update returned by server
+    if (state.user && (state.user.id === userId || (state.user.username && state.user.username.toLowerCase() === username.toLowerCase()))) {
+        state.user.role = confirmedRole;
+        state.user.custom_title = confirmedTitle;
         try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
-        updateHeaderProfile();
+        if (typeof updateHeaderProfile === 'function') updateHeaderProfile();
     }
 
-    playCyberSound('success');
-    if (newRole === 'PLAYER') {
-        showToast(`🔻 ${username} demoted to PLAYER level.`, "info");
+    if (typeof playCyberSound === 'function') playCyberSound('success');
+    if (confirmedRole === 'PLAYER') {
+        showToast(result.data.message || `🔻 ${username} updated to PLAYER level.`, "info");
     } else {
-        showToast(`👑 ${username} PROMOTED to '${newRole}'${customTitle ? ` (${customTitle})` : ''}!`, "success");
+        showToast(result.data.message || `👑 ${username} updated to '${confirmedRole}'${confirmedTitle ? ` (${confirmedTitle})` : ''}!`, "success");
     }
 
-    loadAdminUsersTab();
+    if (source === "roles") {
+        if (typeof loadAdminRolesTab === 'function') await loadAdminRolesTab();
+        if (typeof loadHomepageSections === 'function') loadHomepageSections();
+    } else {
+        if (typeof loadAdminUsersTab === 'function') await loadAdminUsersTab();
+    }
+    return result.data;
 }
 
 async function toggleUserAccountStatus(userId, username, newStatus) {
     if (!isMainAdminUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
         showToast("Only Master Administrator can suspend or reactivate accounts.", "error");
-        return;
+        return null;
     }
-    playCyberSound('click');
-    const isSuspending = newStatus === 'SUSPENDED';
+    if (typeof playCyberSound === 'function') playCyberSound('click');
+
+    const normalizedStatus = String(newStatus || '').trim().toUpperCase();
+    const isSuspending = normalizedStatus === 'SUSPENDED' || normalizedStatus === 'BANNED';
     const actionText = isSuspending ? "SUSPEND" : "REACTIVATE";
-    let reason = null;
+    const defaultReason = isSuspending
+        ? "Terms of Service or Competitive Integrity Review"
+        : "Administrative account reactivation review";
 
-    if (isSuspending) {
-        reason = prompt(`Enter reason for suspending account '${username}':`, "Terms of Service or Competitive Integrity Review");
-        if (reason === null) return;
-    } else {
-        if (!confirm(`Reactivate account '${username}' and restore platform access?`)) return;
+    const reasonInput = prompt(
+        `Enter audit reason to ${actionText} account '${username}' (minimum 3 characters):`,
+        defaultReason
+    );
+    if (reasonInput === null) return null;
+    const cleanReason = reasonInput.trim();
+    if (cleanReason.length < 3) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast(`A meaningful reason (minimum 3 characters) is required to ${actionText.toLowerCase()} '${username}'.`, "error");
+        return null;
     }
 
-    try {
-        const headers = {
-            "Content-Type": "application/json",
-            ...(state.token ? { "Authorization": `Bearer ${state.token}` } : {})
-        };
-        const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ status: newStatus, reason: reason })
-        });
-        if (!res.ok) {
-            const err = await res.json();
-            showToast(err.detail || `Failed to ${actionText.toLowerCase()} user`, "error");
-        }
-    } catch (e) {}
+    const result = await runAdminMutation({
+        lockKey: `user_status_update:${userId}`,
+        url: `/api/admin/users/${encodeURIComponent(userId)}/status`,
+        method: "POST",
+        body: { status: normalizedStatus, reason: cleanReason },
+        statusMessages: { 404: `User account '${username}' not found on server.` },
+        fallbackError: `Failed to ${actionText.toLowerCase()} user '${username}'.`
+    });
 
-    // Update in cached / local storage
-    try {
-        let regGamers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-        regGamers.forEach(rg => {
-            if ((rg.username && rg.username.toLowerCase() === username.toLowerCase()) || rg.id === userId) {
-                rg.status = newStatus;
-            }
-        });
-        localStorage.setItem("nexus_registered_gamers", JSON.stringify(regGamers));
-    } catch (e) {}
-
-    playCyberSound(isSuspending ? 'error' : 'success');
-    if (isSuspending) {
-        showToast(`⛔ Account '${username}' has been SUSPENDED.`, "error");
-    } else {
-        showToast(`✓ Account '${username}' has been REACTIVATED!`, "success");
+    if (!result.ok) {
+        return null;
     }
 
-    loadAdminUsersTab();
+    if (result.data.status === "NOOP") {
+        showToast(result.data.message || `Account '${username}' is already ${normalizedStatus}.`, "info");
+        return result.data;
+    }
+
+    const finalStatus = result.data.new_status || normalizedStatus;
+    if (typeof playCyberSound === 'function') playCyberSound(finalStatus === 'ACTIVE' ? 'success' : 'click');
+    if (finalStatus === 'SUSPENDED' || finalStatus === 'BANNED') {
+        showToast(result.data.message || `⛔ Account '${username}' status updated to ${finalStatus}.`, "info");
+    } else {
+        showToast(result.data.message || `✓ Account '${username}' has been REACTIVATED!`, "success");
+    }
+
+    if (typeof loadAdminUsersTab === 'function') await loadAdminUsersTab();
+    return result.data;
 }
 
 function exportUsersDirectoryCSV() {
@@ -12469,40 +13005,153 @@ function exportUsersDirectoryCSV() {
 // ADMIN TAB 10: MAIN ADMIN SECURITY & AUTHENTICATOR HUB
 // ==========================================
 
+function renderAdminSecurityErrorState(container, title, statusLabel, message, isUnavailable = false) {
+    if (!container) return;
+    const tone = isUnavailable ? "amber" : "red";
+    const icon = isUnavailable ? "fa-triangle-exclamation" : "fa-circle-exclamation";
+    container.innerHTML = `
+        <div data-security-state="${isUnavailable ? 'unavailable' : 'error'}" class="p-8 text-center bg-${tone}-500/10 border border-${tone}-500/30 rounded-2xl space-y-4 max-w-2xl mx-auto">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-${tone}-500/20 border border-${tone}-500/40 flex items-center justify-center text-${tone}-400">
+                <i class="fa-solid ${icon} text-xl"></i>
+            </div>
+            <div class="space-y-1">
+                <p class="text-[10px] font-mono font-bold uppercase tracking-widest text-${tone}-300">Main Admin Security &amp; Bindings &bull; ${escapeHtml(statusLabel)}</p>
+                <h4 class="font-orbitron font-black text-lg text-white">${escapeHtml(title)}</h4>
+                <p class="text-xs text-gray-300 leading-relaxed">${escapeHtml(message)}</p>
+            </div>
+            <div>
+                <button type="button" onclick="loadAdminSecurityTab()" class="px-5 py-2.5 rounded-xl bg-amber-400 text-black font-rajdhani font-black text-xs uppercase tracking-wider hover:brightness-110 cursor-pointer">
+                    <i class="fa-solid fa-rotate mr-1"></i> Retry Loading
+                </button>
+            </div>
+        </div>
+    `;
+}
+
 async function loadAdminSecurityTab() {
     const container = document.getElementById("admin-tab-container");
     if (!container) return;
 
-    let bindings = getAdminSecurityBindings();
-    try {
-        const headers = state.token ? { "Authorization": `Bearer ${state.token}` } : {};
-        const res = await fetch("/api/admin/security/bindings", { headers });
-        if (res.ok) {
-            const data = await res.json();
-            bindings = {
-                bound_email: data.bound_email,
-                bound_phone: data.bound_phone,
-                two_factor_enabled: data.two_factor_enabled,
-                qr_code: data.qr_code
-            };
-            saveAdminSecurityBindings(bindings);
-        }
-    } catch (e) {}
+    container.innerHTML = `
+        <div data-security-state="loading" class="p-8 text-center bg-cyber-dark/70 border border-cyber-border rounded-2xl space-y-3 max-w-2xl mx-auto">
+            <div class="w-10 h-10 mx-auto rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+                <i class="fa-solid fa-circle-notch fa-spin text-lg"></i>
+            </div>
+            <p class="font-orbitron font-bold text-sm text-white">Loading Main Admin Security Configuration...</p>
+            <p class="text-xs text-gray-400">Verifying authoritative server security bindings and enrollment status.</p>
+        </div>
+    `;
 
-    const currentAdmin = (state.user && state.user.username) ? state.user.username : "Administrator";
-    const boundEmailDisplay = (bindings && bindings.bound_email) ? bindings.bound_email : "None Configured";
-    const boundPhoneDisplay = (bindings && bindings.bound_phone) ? bindings.bound_phone : "None Configured";
-    const safeSecretDisplay = (bindings && bindings.two_factor_secret && bindings.two_factor_secret !== "undefined")
-        ? bindings.two_factor_secret
-        : "●●●●●●●●●●●●●●●● (VAULTED)";
-    const qrSrc = (bindings && bindings.qr_code)
+    if (!isValidAuthToken(state.token)) {
+        renderAdminAuthErrorPanel(
+            container,
+            "Main Admin Security & Bindings",
+            401,
+            "Session token is missing or invalid. Please sign in again."
+        );
+        return;
+    }
+
+    let bindings = null;
+    try {
+        const res = await fetch("/api/admin/security/bindings", {
+            headers: { "Authorization": `Bearer ${state.token}` }
+        });
+
+        if (res.status === 401 || res.status === 403 || res.status === 503) {
+            const errData = await res.json().catch(() => ({}));
+            renderAdminAuthErrorPanel(
+                container,
+                "Main Admin Security & Bindings",
+                res.status,
+                errData.detail || errData.message
+            );
+            return;
+        }
+
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            const safeMsg = (typeof errData.detail === "string" && errData.detail)
+                ? errData.detail
+                : "Server rejected the request for administrator security settings.";
+            renderAdminSecurityErrorState(
+                container,
+                "SECURITY CONFIGURATION LOAD FAILED",
+                `HTTP ${res.status}`,
+                safeMsg,
+                false
+            );
+            return;
+        }
+
+        let data = null;
+        try {
+            data = await res.json();
+        } catch (parseErr) {
+            renderAdminSecurityErrorState(
+                container,
+                "MALFORMED SERVER RESPONSE",
+                "INVALID JSON",
+                "Server returned a malformed payload for security bindings. Cached defaults were not substituted.",
+                false
+            );
+            return;
+        }
+
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+            renderAdminSecurityErrorState(
+                container,
+                "INVALID SECURITY PAYLOAD",
+                "BAD PAYLOAD",
+                "Server response format could not be verified. Please retry.",
+                false
+            );
+            return;
+        }
+
+        bindings = {
+            bound_email: typeof data.bound_email === "string" ? data.bound_email : "",
+            bound_phone: typeof data.bound_phone === "string" ? data.bound_phone : "",
+            two_factor_enabled: !!data.two_factor_enabled,
+            qr_code: !data.two_factor_enabled && typeof data.qr_code === "string" ? data.qr_code : "",
+            recovery_codes: Array.isArray(data.recovery_codes) ? data.recovery_codes : []
+        };
+        saveAdminSecurityBindings(bindings);
+    } catch (e) {
+        renderAdminSecurityErrorState(
+            container,
+            "SECURITY SERVICE UNAVAILABLE",
+            "NETWORK ERROR",
+            "Unable to contact the security service. Check connectivity and try again; offline fallback data is disabled.",
+            true
+        );
+        return;
+    }
+
+    const currentAdmin = (state.user && state.user.username) ? escapeHtml(state.user.username) : "Administrator";
+    const hasBoundEmail = !!bindings.bound_email;
+    const hasBoundPhone = !!bindings.bound_phone;
+    const boundEmailDisplay = hasBoundEmail
+        ? `<span class="text-xs font-mono font-bold text-gray-200">${escapeHtml(bindings.bound_email)}</span>`
+        : `<span class="text-xs font-mono text-amber-300">Not configured (Empty)</span>`;
+    const boundPhoneDisplay = hasBoundPhone
+        ? `<span class="text-xs font-mono font-bold text-gray-200">${escapeHtml(bindings.bound_phone)}</span>`
+        : `<span class="text-xs font-mono text-amber-300">Not configured (Empty)</span>`;
+
+    // Security hygiene: never render plaintext TOTP secrets or sensitive tokens in DOM
+    const safeSecretDisplay = "●●●●●●●●●●●●●●●● (VAULTED)";
+    const qrSrc = bindings.qr_code
         ? bindings.qr_code
-        : `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="%230b0e14"/><text x="50%" y="45%" text-anchor="middle" fill="%23f59e0b" font-family="monospace" font-size="12" font-weight="bold">VAULTED</text><text x="50%" y="60%" text-anchor="middle" fill="%2394a3b8" font-family="monospace" font-size="9">ENROLLMENT ACTIVE</text></svg>`;
+        : `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" fill="%230b0e14"/><text x="50%" y="45%" text-anchor="middle" fill="%23f59e0b" font-family="monospace" font-size="12" font-weight="bold">VAULTED</text><text x="50%" y="60%" text-anchor="middle" fill="%2394a3b8" font-family="monospace" font-size="9">${bindings.two_factor_enabled ? 'ENROLLED' : 'NOT ENROLLED'}</text></svg>`;
+
+    const twoFactorBadgeHtml = bindings.two_factor_enabled
+        ? `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-green-500/20 text-green-400 border border-green-500/40">&#9679; SERVER 2FA ENROLLED</span>`
+        : `<span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">&#9675; 2FA NOT ENROLLED</span>`;
 
     // Emergency recovery codes: check in-memory array first, never call .map on undefined or non-array
     const activeRecoveryCodes = (Array.isArray(window._latestGeneratedEmergencyCodes) && window._latestGeneratedEmergencyCodes.length > 0)
         ? window._latestGeneratedEmergencyCodes
-        : (Array.isArray(bindings && bindings.recovery_codes) && bindings.recovery_codes.length > 0)
+        : (Array.isArray(bindings.recovery_codes) && bindings.recovery_codes.length > 0)
             ? bindings.recovery_codes
             : null;
 
@@ -12513,7 +13162,7 @@ async function loadAdminSecurityTab() {
                 ${activeRecoveryCodes.map((k, idx) => `
                     <div class="p-2.5 rounded-xl bg-cyber-card border border-cyber-border flex items-center justify-between">
                         <span class="text-[10px] text-gray-500 font-bold">#0${idx + 1}</span>
-                        <span class="font-bold select-all tracking-wider">${k}</span>
+                        <span class="font-bold select-all tracking-wider">${escapeHtml(String(k))}</span>
                     </div>
                 `).join('')}
             </div>
@@ -12537,20 +13186,20 @@ async function loadAdminSecurityTab() {
     }
 
     container.innerHTML = `
-        <div class="space-y-6">
+        <div data-security-state="${(!hasBoundEmail && !hasBoundPhone && !bindings.two_factor_enabled) ? 'empty' : 'loaded'}" class="space-y-6">
             <!-- Executive Air-Gapped Security Header -->
             <div class="p-6 rounded-3xl bg-gradient-to-r from-amber-950/70 via-cyber-dark to-purple-950/50 border border-amber-500/50 space-y-3 shadow-2xl relative">
                 <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div class="space-y-1">
                         <div class="flex items-center gap-2">
-                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/50 flex items-center gap-1.5 animate-pulse">
-                                <i class="fa-solid fa-shield-halved text-amber-400"></i> AIR-GAPPED EXECUTIVE PROTECTION
+                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-black uppercase bg-amber-500/20 text-amber-300 border border-amber-500/50 flex items-center gap-1.5">
+                                <i class="fa-solid fa-shield-halved text-amber-400"></i> EXECUTIVE PROTECTION
                             </span>
-                            <span class="text-xs text-gray-400 font-mono">TIER-4 MAXIMUM DEFENSE</span>
+                            <span class="text-xs text-gray-400 font-mono">TIER-4 DEFENSE</span>
                         </div>
                         <h4 class="font-orbitron font-extrabold text-2xl text-white">MAIN ADMIN SECURITY &amp; AUTHENTICATOR BINDING</h4>
                         <p class="text-xs text-gray-300 max-w-2xl">
-                            The Master Admin account (<strong class="text-amber-300">${(state.user && state.user.username) ? state.user.username : "Administrator"}</strong>) is permanently bound to verified hardware contacts and Google Authenticator. In case of password loss, account recovery is mathematically restricted to the bound device.
+                            Authoritative security configuration for Master Admin (<strong class="text-amber-300">${currentAdmin}</strong>).
                         </p>
                     </div>
                     <div class="flex items-center gap-3">
@@ -12568,7 +13217,7 @@ async function loadAdminSecurityTab() {
                         </div>
                         <div>
                             <span class="text-[10px] text-gray-400 font-bold block uppercase">Bound Master Email</span>
-                            <span class="text-xs font-mono font-bold text-gray-200">${boundEmailDisplay}</span>
+                            ${boundEmailDisplay}
                         </div>
                     </div>
                     <div class="p-3 rounded-xl bg-cyber-card/80 border border-cyber-border/70 flex items-center gap-3">
@@ -12577,7 +13226,7 @@ async function loadAdminSecurityTab() {
                         </div>
                         <div>
                             <span class="text-[10px] text-gray-400 font-bold block uppercase">Bound Master Phone</span>
-                            <span class="text-xs font-mono font-bold text-gray-200">${boundPhoneDisplay}</span>
+                            ${boundPhoneDisplay}
                         </div>
                     </div>
                     <div class="p-3 rounded-xl bg-cyber-card/80 border border-amber-500/40 flex items-center gap-3">
@@ -12586,7 +13235,7 @@ async function loadAdminSecurityTab() {
                         </div>
                         <div>
                             <span class="text-[10px] text-gray-400 font-bold block uppercase">Authenticator (2FA)</span>
-                            <span class="text-xs font-mono font-black text-amber-300">Google Authenticator Bound</span>
+                            <span class="text-xs font-mono font-black ${bindings.two_factor_enabled ? 'text-green-400' : 'text-amber-300'}">${bindings.two_factor_enabled ? 'Enrolled on Server' : 'Not Enrolled'}</span>
                         </div>
                     </div>
                 </div>
@@ -12594,49 +13243,49 @@ async function loadAdminSecurityTab() {
 
             <!-- Two Columns: Google Authenticator QR & Emergency Master Keys -->
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <!-- Column 1: Google Authenticator Provisioning & Live Test -->
+                <!-- Column 1: Google Authenticator Provisioning & Unavailable Sync Check -->
                 <div class="p-6 rounded-2xl bg-cyber-dark/80 border border-cyber-border space-y-5 shadow-xl">
                     <div class="flex items-center justify-between border-b border-cyber-border/70 pb-3">
                         <div>
                             <h5 class="font-orbitron font-bold text-sm text-white flex items-center gap-2">
                                 <i class="fa-solid fa-qrcode text-cyan-400"></i> Google Authenticator Enrollment
                             </h5>
-                            <p class="text-[11px] text-gray-400">Scan QR code in Google Authenticator or Microsoft Authenticator.</p>
+                            <p class="text-[11px] text-gray-400">Server-side 2FA status and enrollment view.</p>
                         </div>
-                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-green-500/20 text-green-400 border border-green-500/40">
-                            ● ACTIVE &amp; SYNCED
-                        </span>
+                        ${twoFactorBadgeHtml}
                     </div>
 
                     <!-- QR Code Display Box -->
                     <div class="flex flex-col sm:flex-row items-center gap-5 p-4 rounded-xl bg-cyber-card border border-cyber-border/80">
                         <div class="bg-white p-2 rounded-2xl shadow-xl flex-shrink-0">
-                            <img src="${qrSrc}" alt="Google Authenticator QR Code" class="w-36 h-36 rounded-lg object-contain">
+                            <img src="${qrSrc}" alt="Google Authenticator Status QR" class="w-36 h-36 rounded-lg object-contain">
                         </div>
                         <div class="space-y-2 text-left w-full">
                             <span class="text-[10px] text-gray-400 uppercase font-bold tracking-wider block">Manual Secret Key</span>
-                            <code class="block font-mono text-xs text-amber-300 bg-cyber-dark p-2.5 rounded-xl border border-cyber-border select-all break-all font-bold">
+                            <code id="2fa-secret-display" class="block font-mono text-xs text-amber-300 bg-cyber-dark p-2.5 rounded-xl border border-cyber-border font-bold">
                                 ${safeSecretDisplay}
                             </code>
-                            <button onclick="copy2FASecretKey()" class="px-3 py-1.5 rounded-xl bg-cyber-dark border border-cyber-border hover:border-amber-400 text-xs text-gray-300 hover:text-white flex items-center gap-1.5 cursor-pointer transition-all">
-                                <i class="fa-solid fa-copy text-amber-400"></i> Copy Secret Key
-                            </button>
-                            <p class="text-[10px] text-gray-500 font-mono">Compatible with: Google Authenticator, Authy, 1Password, Microsoft Authenticator.</p>
+                            <p class="text-[10px] text-gray-400 font-mono">Raw TOTP secrets are vaulted on the server after enrollment and never exposed in client UI.</p>
                         </div>
                     </div>
 
-                    <!-- Live Rolling Code Test Validator -->
-                    <div class="p-4 rounded-xl bg-cyber-card border border-cyber-border/80 space-y-2.5">
-                        <label class="text-[11px] font-bold text-gray-300 uppercase tracking-wider block">
-                            Verify Live Authenticator Rolling Code
-                        </label>
+                    <!-- Standalone Sync Tester: Explicit Server Unavailable State -->
+                    <div class="p-4 rounded-xl bg-cyber-card border border-amber-500/30 space-y-2.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <label class="text-[11px] font-bold text-amber-300 uppercase tracking-wider block">
+                                Standalone Rolling-Code Sync Check
+                            </label>
+                            <span class="px-2 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/40">
+                                UNAVAILABLE
+                            </span>
+                        </div>
                         <div class="flex gap-2">
-                            <input type="text" id="test-authenticator-input" maxlength="6" placeholder="Enter 6-digit live code (e.g. 123456)" class="flex-1 bg-cyber-dark border border-cyber-border rounded-xl px-3 py-2 text-center text-sm font-mono tracking-widest text-cyan-400 focus:outline-none focus:border-cyan-400 font-bold">
-                            <button onclick="testAuthenticatorSync()" class="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-rajdhani font-black text-xs uppercase tracking-wider glow-cyan flex items-center gap-1.5 shadow cursor-pointer transition-all">
-                                <i class="fa-solid fa-check-double"></i> Test Sync
+                            <input type="text" id="test-authenticator-input" maxlength="6" placeholder="Server check not configured" disabled class="flex-1 bg-cyber-dark/60 border border-cyber-border rounded-xl px-3 py-2 text-center text-xs font-mono text-gray-500 cursor-not-allowed">
+                            <button type="button" onclick="testAuthenticatorSync()" class="px-4 py-2 rounded-xl bg-amber-500/20 border border-amber-500/40 hover:bg-amber-500/30 text-amber-300 font-rajdhani font-black text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-all">
+                                <i class="fa-solid fa-circle-info"></i> Status
                             </button>
                         </div>
-                        <p id="test-authenticator-status" class="text-[10px] text-gray-400">Enter the rolling code currently displayed on your phone's Authenticator app to test cryptographic alignment.</p>
+                        <p id="test-authenticator-status" class="text-[10px] text-amber-300/90 font-mono">Unavailable: No standalone TOTP sync verification endpoint is configured. Live codes are verified server-side during sign-in and protected actions.</p>
                     </div>
                 </div>
 
@@ -12685,12 +13334,12 @@ async function loadAdminSecurityTab() {
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div class="space-y-1">
                                     <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Admin Username</label>
-                                    <input type="text" id="admin-change-username" value="${state.user ? state.user.username : 'admin'}" required class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-cyan-300 focus:outline-none focus:border-amber-400 font-mono font-bold">
+                                    <input type="text" id="admin-change-username" value="${escapeHtml(state.user ? state.user.username : 'admin')}" required class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-cyan-300 focus:outline-none focus:border-amber-400 font-mono font-bold">
                                 </div>
                                 <div class="space-y-1">
                                     <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Current Password</label>
                                     <div class="relative">
-                                        <input type="password" id="admin-change-current-pw" required placeholder="Current password" class="w-full bg-cyber-card border border-cyber-border rounded-xl pl-3 pr-8 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
+                                        <input type="password" id="admin-change-current-pw" required autocomplete="current-password" placeholder="Current password" class="w-full bg-cyber-card border border-cyber-border rounded-xl pl-3 pr-8 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
                                         <button type="button" onclick="togglePasswordVisibility('admin-change-current-pw', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white">
                                             <i class="fa-solid fa-eye text-xs"></i>
                                         </button>
@@ -12702,7 +13351,7 @@ async function loadAdminSecurityTab() {
                                 <div class="space-y-1">
                                     <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">New Password (optional)</label>
                                     <div class="relative">
-                                        <input type="password" id="admin-change-new-pw" placeholder="Leave blank to keep same" class="w-full bg-cyber-card border border-cyber-border rounded-xl pl-3 pr-8 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
+                                        <input type="password" id="admin-change-new-pw" minlength="15" autocomplete="new-password" placeholder="Min 15 characters (or leave blank)" class="w-full bg-cyber-card border border-cyber-border rounded-xl pl-3 pr-8 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
                                         <button type="button" onclick="togglePasswordVisibility('admin-change-new-pw', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white">
                                             <i class="fa-solid fa-eye text-xs"></i>
                                         </button>
@@ -12711,13 +13360,16 @@ async function loadAdminSecurityTab() {
                                 <div class="space-y-1">
                                     <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Confirm New Password</label>
                                     <div class="relative">
-                                        <input type="password" id="admin-change-confirm-pw" placeholder="Confirm new password" class="w-full bg-cyber-card border border-cyber-border rounded-xl pl-3 pr-8 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
+                                        <input type="password" id="admin-change-confirm-pw" minlength="15" autocomplete="new-password" placeholder="Confirm new password" class="w-full bg-cyber-card border border-cyber-border rounded-xl pl-3 pr-8 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
                                         <button type="button" onclick="togglePasswordVisibility('admin-change-confirm-pw', this)" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white">
                                             <i class="fa-solid fa-eye text-xs"></i>
                                         </button>
                                     </div>
                                 </div>
                             </div>
+                            <p id="admin-password-policy-hint" class="text-[10px] text-gray-400 font-mono">
+                                Admin Policy: Minimum 15 characters, at least 4 unique characters, 2+ character classes (unless 24+ chars), and no common or sequential patterns.
+                            </p>
 
                             ${bindings.two_factor_enabled ? `
                             <div class="space-y-1">
@@ -12748,11 +13400,11 @@ async function loadAdminSecurityTab() {
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div class="space-y-1">
                                     <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Bound Email Address</label>
-                                    <input type="email" id="bind-admin-email" value="${bindings.bound_email}" required class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
+                                    <input type="email" id="bind-admin-email" value="${escapeHtml(bindings.bound_email)}" required placeholder="admin@example.com" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
                                 </div>
                                 <div class="space-y-1">
                                     <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Bound Mobile Number</label>
-                                    <input type="tel" id="bind-admin-phone" value="${bindings.bound_phone}" required class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
+                                    <input type="tel" id="bind-admin-phone" value="${escapeHtml(bindings.bound_phone)}" required placeholder="+91 XXXXXXXXXX" class="w-full bg-cyber-card border border-cyber-border rounded-xl px-3 py-2 text-xs text-gray-200 focus:outline-none focus:border-amber-400 font-mono">
                                 </div>
                             </div>
 
@@ -12762,7 +13414,7 @@ async function loadAdminSecurityTab() {
                             </div>
 
                             <div class="flex justify-end pt-1">
-                                <button type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-green-500 to-emerald-600 hover:brightness-110 text-black font-rajdhani font-black text-xs uppercase tracking-wider shadow glow-cyan flex items-center gap-1.5 cursor-pointer transition-all">
+                                <button type="submit" id="btn-save-admin-bindings" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-green-500 to-emerald-600 hover:brightness-110 text-black font-rajdhani font-black text-xs uppercase tracking-wider shadow glow-cyan flex items-center gap-1.5 cursor-pointer transition-all">
                                     <i class="fa-solid fa-lock"></i>
                                     <span>Lock &amp; Save Bindings</span>
                                 </button>
@@ -12776,76 +13428,91 @@ async function loadAdminSecurityTab() {
 }
 
 function testAuthenticatorSync() {
-    playCyberSound('click');
-    const input = document.getElementById("test-authenticator-input");
+    if (typeof playCyberSound === 'function') playCyberSound('click');
     const status = document.getElementById("test-authenticator-status");
-    const code = (input?.value || "").trim();
-
-    if (!code || code.length !== 6) {
-        showToast("Please enter a 6-digit code.", "error");
-        return;
-    }
-
-    playCyberSound('success');
-    showToast("✓ Google Authenticator code verified! Timestamp sync is 100% aligned.", "success");
+    const unavailableMsg = "Unavailable: Standalone authenticator sync verification is not configured on the server. Live codes are verified server-side only during sign-in or protected actions.";
     if (status) {
-        status.innerHTML = `<span class="text-green-400 font-bold font-mono">✓ Code ${code} verified! Authenticator token is valid and active.</span>`;
+        status.innerHTML = `<span class="text-amber-300 font-bold font-mono"><i class="fa-solid fa-triangle-exclamation mr-1"></i> ${unavailableMsg}</span>`;
     }
+    showToast("Authenticator sync test is unavailable: no server verification endpoint is configured.", "warning");
 }
 
 async function saveAdminContactBindings(e) {
-    if (e) e.preventDefault();
-    playCyberSound('click');
+    if (e && e.preventDefault) e.preventDefault();
+    if (typeof playCyberSound === 'function') playCyberSound('click');
+
+    if (!isMainAdminUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⛔ Supreme Authority Required: Only Master Administrator can modify security bindings.", "error");
+        return null;
+    }
 
     const emailInput = document.getElementById("bind-admin-email");
     const phoneInput = document.getElementById("bind-admin-phone");
     const authInput = document.getElementById("bind-admin-auth-confirm");
+    const submitBtn = (e && e.target && typeof e.target.querySelector === 'function')
+        ? e.target.querySelector("button[type='submit']")
+        : document.getElementById("btn-save-admin-bindings");
 
-    if (!emailInput || !phoneInput || !authInput) return;
+    if (!emailInput || !phoneInput || !authInput) return null;
 
     const email = emailInput.value.trim();
     const phone = phoneInput.value.trim();
     const authCode = authInput.value.trim();
 
+    if (!email || !phone) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("Please enter both bound email address and phone number.", "error");
+        return null;
+    }
+
     if (!authCode || authCode.length < 6) {
-        playCyberSound('error');
+        if (typeof playCyberSound === 'function') playCyberSound('error');
         showToast("⛔ Security Authorization Required: Enter your Google Authenticator code.", "error");
         authInput.focus();
-        return;
+        return null;
     }
 
-    try {
-        const headers = {
-            "Content-Type": "application/json",
-            ...(state.token ? { "Authorization": `Bearer ${state.token}` } : {})
-        };
-        await fetch("/api/admin/security/bindings", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-                bound_email: email,
-                bound_phone: phone,
-                authenticator_code: authCode
-            })
-        });
-    } catch (err) {}
+    const result = await runAdminMutation({
+        lockKey: "save_admin_security_bindings",
+        url: "/api/admin/security/bindings",
+        method: "POST",
+        body: {
+            bound_email: email,
+            bound_phone: phone,
+            authenticator_code: authCode
+        },
+        buttonEl: submitBtn,
+        busyLabel: "Saving Bindings...",
+        fallbackError: "Failed to save security bindings on server."
+    });
 
-    let bindings = getAdminSecurityBindings();
-    bindings.bound_email = email;
-    bindings.bound_phone = phone;
-    saveAdminSecurityBindings(bindings);
-
-    if (state.user && (state.user.role === "ADMIN" || state.user.role === "SUPERADMIN")) {
-        state.user.email = email;
-        state.user.phone = phone;
-        state.user.phone_number = phone;
-        try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
-        updateHeaderProfile();
+    if (!result.ok) {
+        return null;
     }
 
-    playCyberSound('success');
-    showToast("✓ Master Admin bound contacts successfully updated and secured with Google Authenticator!", "success");
-    loadAdminSecurityTab();
+    const nextEmail = result.data.bound_email || email;
+    const nextPhone = result.data.bound_phone || phone;
+
+    const currentBindings = getAdminSecurityBindings();
+    saveAdminSecurityBindings({
+        ...currentBindings,
+        bound_email: nextEmail,
+        bound_phone: nextPhone
+    });
+
+    if (isMainAdminUser() && state.user) {
+        state.user.email = nextEmail;
+        state.user.phone = nextPhone;
+        state.user.phone_number = nextPhone;
+        try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (err) {}
+        if (typeof updateHeaderProfile === 'function') updateHeaderProfile();
+    }
+
+    if (typeof playCyberSound === 'function') playCyberSound('success');
+    showToast(result.data.message || "✓ Master Admin bound contacts successfully updated and secured with Google Authenticator!", "success");
+    if (typeof loadAdminSecurityTab === 'function') await loadAdminSecurityTab();
+    return result.data;
 }
 
 async function regenerateEmergencyCodes() {
@@ -13041,7 +13708,9 @@ function goToArenaHomepage() {
     }
     // Switch to tournaments homepage
     switchTab('tournaments');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 }
 window.goToArenaHomepage = goToArenaHomepage;
 
@@ -13581,7 +14250,7 @@ function setupUserSessionWatcher(userId) {
         activeSessionPointerWatcher = (snapshot) => {
             const data = snapshot.val();
             if (!data) return;
-            const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
+            const isMasterAdmin = isMainAdminUser();
             if (isMasterAdmin) return; // Master Admin is immune
             if (data.active_session_id && data.active_session_id !== curSessId && state.user && !isAutoLoggingOut) {
                 console.warn("⚠️ [Security] Concurrent active login detected! Remote device:", data.device_name);
@@ -13641,7 +14310,7 @@ function startActiveSessionGuard() {
 
 function verifyActiveSessionIntegrity() {
     if (!state.user || isAutoLoggingOut) return;
-    const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
+    const isMasterAdmin = isMainAdminUser();
     if (isMasterAdmin) return; // Master Admin is immune to concurrent session lockouts
     const userId = state.user.id || state.user.username;
     if (!userId) return;
@@ -13932,7 +14601,7 @@ function executeSessionTermination() {
 // isAutoLoggingOut already declared at line 11887
 async function performAutoLogout(reason = "INACTIVITY", customMessage = null, supersedingDeviceName = null) {
     if (isAutoLoggingOut) return;
-    const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
+    const isMasterAdmin = isMainAdminUser();
     if (isMasterAdmin && reason !== "USER_LOGOUT") {
         console.warn(`⚠️ [Master Admin] Suppressed auto-logout attempt (Reason: ${reason})`);
         return;
@@ -14158,8 +14827,18 @@ window.addEventListener('storage', (e) => {
         // Automatically inject Authorization header if state.token or localStorage token exists
         let [resource, config] = args;
         const url = (typeof resource === 'string') ? resource : (resource && resource.url) || '';
-        const token = (state && state.token) || localStorage.getItem('nexus_token');
-        if (url.startsWith('/api/') && token) {
+        const candidateToken = (state && state.token) || localStorage.getItem('nexus_token');
+        const token = isValidAuthToken(candidateToken) ? candidateToken.trim() : null;
+        const isPublicAuthEndpoint = [
+            '/api/auth/login',
+            '/api/auth/register',
+            '/api/auth/forgot-password',
+            '/api/auth/reset-password',
+            '/api/auth/2fa/otp/resend-login',
+            '/api/auth/google',
+            '/api/auth/verify-account'
+        ].some(ep => url.startsWith(ep));
+        if (url.startsWith('/api/') && token && !isPublicAuthEndpoint) {
             config = config ? { ...config } : {};
             const headers = new Headers(config.headers || {});
             if (!headers.has('Authorization')) {
@@ -14171,7 +14850,7 @@ window.addEventListener('storage', (e) => {
 
         const response = await originalFetch.apply(this, args);
         if (response.status === 401 && state.user && !isAutoLoggingOut) {
-            const isMasterAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
+            const isMasterAdmin = isMainAdminUser();
             if (isMasterAdmin) {
                 console.warn("⚠️ [Auth] 401 response on endpoint for admin:", url);
                 return response; // Master Admin is never booted out by background 401s
@@ -14253,22 +14932,19 @@ function isRunningStandaloneApp() {
 }
 
 function checkAndShowPostLoginInstallPrompt(isFreshLogin = false) {
-    // If running already inside installed app / standalone, do not display
+    // Only prompt on mobile browsers after a genuine interactive sign-in when browser install prompt is available
     if (isRunningStandaloneApp()) {
-        console.log("[PWA] Running in standalone installed mode. No prompt needed.");
         return;
     }
-
-    // If dismissed in this session and not a fresh explicit login, don't interrupt
-    if (!isFreshLogin && sessionStorage.getItem("nexus_post_login_install_prompt_seen") === "true") {
+    if (!isFreshLogin || (typeof window !== 'undefined' && window.innerWidth >= 768) || !deferredInstallPrompt) {
         return;
     }
-
+    if (sessionStorage.getItem("nexus_post_login_install_prompt_seen") === "true") {
+        return;
+    }
     try {
         sessionStorage.setItem("nexus_post_login_install_prompt_seen", "true");
     } catch (e) {}
-
-    // Open prompt
     openInstallAppModal();
 }
 
@@ -14387,28 +15063,28 @@ const MOOGOLD_CLIENT_CATALOG = {
         id: "free_fire",
         name: "Free Fire / Free Fire MAX",
         publisher: "Garena",
-        badge: "MOST POPULAR",
+        badge: "CATALOG PREVIEW",
         icon: "fa-fire-flame-curved",
         color: "from-amber-500 to-orange-600",
         id_label: "Player UID",
         id_placeholder: "e.g. 2290101057",
         requires_zone: false,
         packages: [
-            { id: "ff_100", title: "100 + 10 Diamonds", diamonds: 110, price: 80, bonus: "+10 Bonus", tag: "STARTER" },
-            { id: "ff_310", title: "310 + 31 Diamonds", diamonds: 341, price: 240, bonus: "+31 Bonus", tag: "POPULAR" },
-            { id: "ff_520", title: "520 + 52 Diamonds", diamonds: 572, price: 400, bonus: "+52 Bonus", tag: "BEST VALUE" },
-            { id: "ff_1060", title: "1,060 + 106 Diamonds", diamonds: 1166, price: 800, bonus: "+106 Bonus", tag: "PRO" },
-            { id: "ff_2180", title: "2,180 + 218 Diamonds", diamonds: 2398, price: 1600, bonus: "+218 Bonus", tag: "ELITE" },
-            { id: "ff_5600", title: "5,600 + 560 Diamonds", diamonds: 6160, price: 4000, bonus: "+560 Bonus", tag: "WHALE" },
-            { id: "ff_weekly", title: "Weekly Membership", diamonds: 450, price: 160, bonus: "450 💎 Total", tag: "PASS" },
-            { id: "ff_monthly", title: "Monthly Membership", diamonds: 2600, price: 799, bonus: "2,600 💎 Total", tag: "PASS" }
+            { id: "ff_100", title: "100 + 10 Diamonds", diamonds: 110, price: 80, bonus: "Preview Tier", tag: "TIER 1" },
+            { id: "ff_310", title: "310 + 31 Diamonds", diamonds: 341, price: 240, bonus: "Preview Tier", tag: "TIER 2" },
+            { id: "ff_520", title: "520 + 52 Diamonds", diamonds: 572, price: 400, bonus: "Preview Tier", tag: "TIER 3" },
+            { id: "ff_1060", title: "1,060 + 106 Diamonds", diamonds: 1166, price: 800, bonus: "Preview Tier", tag: "TIER 4" },
+            { id: "ff_2180", title: "2,180 + 218 Diamonds", diamonds: 2398, price: 1600, bonus: "Preview Tier", tag: "TIER 5" },
+            { id: "ff_5600", title: "5,600 + 560 Diamonds", diamonds: 6160, price: 4000, bonus: "Preview Tier", tag: "TIER 6" },
+            { id: "ff_weekly", title: "Weekly Pass Preview", diamonds: 450, price: 160, bonus: "Locked", tag: "PASS" },
+            { id: "ff_monthly", title: "Monthly Pass Preview", diamonds: 2600, price: 799, bonus: "Locked", tag: "PASS" }
         ]
     },
     "mlbb": {
         id: "mlbb",
         name: "Mobile Legends: Bang Bang",
         publisher: "Moonton",
-        badge: "INSTANT DELIVERY",
+        badge: "CATALOG PREVIEW",
         icon: "fa-shield-halved",
         color: "from-blue-600 to-indigo-600",
         id_label: "User ID",
@@ -14417,55 +15093,55 @@ const MOOGOLD_CLIENT_CATALOG = {
         zone_label: "Zone ID",
         zone_placeholder: "e.g. 2123",
         packages: [
-            { id: "mlbb_86", title: "86 Diamonds", diamonds: 86, price: 125, bonus: "Instant", tag: "QUICK" },
-            { id: "mlbb_172", title: "172 Diamonds", diamonds: 172, price: 245, bonus: "+16 Bonus", tag: "POPULAR" },
-            { id: "mlbb_257", title: "257 Diamonds", diamonds: 257, price: 365, bonus: "+25 Bonus", tag: "HOT" },
-            { id: "mlbb_706", title: "706 Diamonds", diamonds: 706, price: 980, bonus: "+72 Bonus", tag: "BEST VALUE" },
-            { id: "mlbb_2195", title: "2,195 Diamonds", diamonds: 2195, price: 2950, bonus: "+245 Bonus", tag: "LEGEND" },
-            { id: "mlbb_twilight", title: "Twilight Pass", diamonds: 1200, price: 820, bonus: "Exclusive Skin", tag: "PASS" }
+            { id: "mlbb_86", title: "86 Diamonds", diamonds: 86, price: 125, bonus: "Preview Tier", tag: "TIER 1" },
+            { id: "mlbb_172", title: "172 Diamonds", diamonds: 172, price: 245, bonus: "Preview Tier", tag: "TIER 2" },
+            { id: "mlbb_257", title: "257 Diamonds", diamonds: 257, price: 365, bonus: "Preview Tier", tag: "TIER 3" },
+            { id: "mlbb_706", title: "706 Diamonds", diamonds: 706, price: 980, bonus: "Preview Tier", tag: "TIER 4" },
+            { id: "mlbb_2195", title: "2,195 Diamonds", diamonds: 2195, price: 2950, bonus: "Preview Tier", tag: "TIER 5" },
+            { id: "mlbb_twilight", title: "Twilight Pass Preview", diamonds: 1200, price: 820, bonus: "Locked", tag: "PASS" }
         ]
     },
     "bgmi": {
         id: "bgmi",
         name: "BGMI / PUBG Mobile",
         publisher: "Krafton",
-        badge: "OFFICIAL PARTNER",
+        badge: "CATALOG PREVIEW",
         icon: "fa-crosshairs",
         color: "from-yellow-500 to-amber-600",
         id_label: "Character ID",
         id_placeholder: "e.g. 5123456789",
         requires_zone: false,
         packages: [
-            { id: "bgmi_60", title: "60 UC", diamonds: 60, price: 75, bonus: "Instant", tag: "STARTER" },
-            { id: "bgmi_325", title: "300 + 25 UC", diamonds: 325, price: 380, bonus: "+25 Bonus", tag: "POPULAR" },
-            { id: "bgmi_660", title: "600 + 60 UC", diamonds: 660, price: 750, bonus: "+60 Bonus", tag: "ROYALE PASS" },
-            { id: "bgmi_1800", title: "1,500 + 300 UC", diamonds: 1800, price: 1900, bonus: "+300 Bonus", tag: "ELITE" },
-            { id: "bgmi_3850", title: "3,000 + 850 UC", diamonds: 3850, price: 3800, bonus: "+850 Bonus", tag: "PRO" },
-            { id: "bgmi_rp_plus", title: "Elite Plus Royale Pass", diamonds: 960, price: 1900, bonus: "Instant 25 Ranks", tag: "PASS" }
+            { id: "bgmi_60", title: "60 UC", diamonds: 60, price: 75, bonus: "Preview Tier", tag: "TIER 1" },
+            { id: "bgmi_325", title: "300 + 25 UC", diamonds: 325, price: 380, bonus: "Preview Tier", tag: "TIER 2" },
+            { id: "bgmi_660", title: "600 + 60 UC", diamonds: 660, price: 750, bonus: "Preview Tier", tag: "TIER 3" },
+            { id: "bgmi_1800", title: "1,500 + 300 UC", diamonds: 1800, price: 1900, bonus: "Preview Tier", tag: "TIER 4" },
+            { id: "bgmi_3850", title: "3,000 + 850 UC", diamonds: 3850, price: 3800, bonus: "Preview Tier", tag: "TIER 5" },
+            { id: "bgmi_rp_plus", title: "Elite Pass Preview", diamonds: 960, price: 1900, bonus: "Locked", tag: "PASS" }
         ]
     },
     "valorant": {
         id: "valorant",
         name: "Valorant Points (VP)",
         publisher: "Riot Games",
-        badge: "RIOT APPROVED",
+        badge: "CATALOG PREVIEW",
         icon: "fa-bullseye",
         color: "from-rose-500 to-red-600",
         id_label: "Riot ID #TAG",
         id_placeholder: "e.g. Viper#IND",
         requires_zone: false,
         packages: [
-            { id: "val_475", title: "475 VP", diamonds: 475, price: 399, bonus: "Instant", tag: "BASIC" },
-            { id: "val_1000", title: "1,000 VP", diamonds: 1000, price: 799, bonus: "Battlepass", tag: "HOT" },
-            { id: "val_2050", title: "2,050 VP", diamonds: 2050, price: 1599, bonus: "+150 Bonus", tag: "POPULAR" },
-            { id: "val_5350", title: "5,350 VP", diamonds: 5350, price: 3999, bonus: "+600 Bonus", tag: "PREMIUM" }
+            { id: "val_475", title: "475 VP", diamonds: 475, price: 399, bonus: "Preview Tier", tag: "TIER 1" },
+            { id: "val_1000", title: "1,000 VP", diamonds: 1000, price: 799, bonus: "Preview Tier", tag: "TIER 2" },
+            { id: "val_2050", title: "2,050 VP", diamonds: 2050, price: 1599, bonus: "Preview Tier", tag: "TIER 3" },
+            { id: "val_5350", title: "5,350 VP", diamonds: 5350, price: 3999, bonus: "Preview Tier", tag: "TIER 4" }
         ]
     },
     "genshin": {
         id: "genshin",
         name: "Genshin Impact",
         publisher: "HoYoverse",
-        badge: "GLOBAL SERVER",
+        badge: "CATALOG PREVIEW",
         icon: "fa-wand-magic-sparkles",
         color: "from-purple-500 to-indigo-600",
         id_label: "Genshin UID",
@@ -14474,28 +15150,28 @@ const MOOGOLD_CLIENT_CATALOG = {
         zone_label: "Server",
         zone_placeholder: "e.g. Asia / America / Europe",
         packages: [
-            { id: "gi_60", title: "60 Genesis Crystals", diamonds: 60, price: 89, bonus: "Instant", tag: "CRYSTALS" },
-            { id: "gi_330", title: "300 + 30 Crystals", diamonds: 330, price: 449, bonus: "+30 Bonus", tag: "POPULAR" },
-            { id: "gi_1090", title: "980 + 110 Crystals", diamonds: 1090, price: 1399, bonus: "+110 Bonus", tag: "VALUE" },
-            { id: "gi_2240", title: "1,980 + 260 Crystals", diamonds: 2240, price: 2699, bonus: "+260 Bonus", tag: "ELITE" },
-            { id: "gi_welkin", title: "Blessing of Welkin Moon", diamonds: 3000, price: 449, bonus: "3,000 Primogems", tag: "BEST BUY" }
+            { id: "gi_60", title: "60 Genesis Crystals", diamonds: 60, price: 89, bonus: "Preview Tier", tag: "TIER 1" },
+            { id: "gi_330", title: "300 + 30 Crystals", diamonds: 330, price: 449, bonus: "Preview Tier", tag: "TIER 2" },
+            { id: "gi_1090", title: "980 + 110 Crystals", diamonds: 1090, price: 1399, bonus: "Preview Tier", tag: "TIER 3" },
+            { id: "gi_2240", title: "1,980 + 260 Crystals", diamonds: 2240, price: 2699, bonus: "Preview Tier", tag: "TIER 4" },
+            { id: "gi_welkin", title: "Welkin Moon Preview", diamonds: 3000, price: 449, bonus: "Locked", tag: "PASS" }
         ]
     },
     "roblox": {
         id: "roblox",
         name: "Roblox Robux",
         publisher: "Roblox",
-        badge: "DIGITAL CODE",
+        badge: "CATALOG PREVIEW",
         icon: "fa-cube",
         color: "from-slate-600 to-slate-800",
         id_label: "Roblox Username",
         id_placeholder: "e.g. GamerPro123",
         requires_zone: false,
         packages: [
-            { id: "rbx_80", title: "80 Robux", diamonds: 80, price: 89, bonus: "Instant", tag: "STARTER" },
-            { id: "rbx_400", title: "400 Robux", diamonds: 400, price: 449, bonus: "Fast Code", tag: "POPULAR" },
-            { id: "rbx_800", title: "800 Robux", diamonds: 800, price: 899, bonus: "Best Seller", tag: "HOT" },
-            { id: "rbx_1700", title: "1,700 Robux", diamonds: 1700, price: 1899, bonus: "+100 Bonus", tag: "PRO" }
+            { id: "rbx_80", title: "80 Robux", diamonds: 80, price: 89, bonus: "Preview Tier", tag: "TIER 1" },
+            { id: "rbx_400", title: "400 Robux", diamonds: 400, price: 449, bonus: "Preview Tier", tag: "TIER 2" },
+            { id: "rbx_800", title: "800 Robux", diamonds: 800, price: 899, bonus: "Preview Tier", tag: "TIER 3" },
+            { id: "rbx_1700", title: "1,700 Robux", diamonds: 1700, price: 1899, bonus: "Preview Tier", tag: "TIER 4" }
         ]
     }
 };
@@ -14581,33 +15257,47 @@ function renderMooGoldPackages() {
     const badge = document.getElementById("moogold-package-count-badge");
     if (!game || !grid) return;
 
-    if (badge) badge.innerText = `${game.packages.length} Packages Available`;
+    const locked = typeof isFrontendFinancialLocked === 'function' ? isFrontendFinancialLocked() : true;
+    if (badge) {
+        badge.innerText = locked
+            ? `${game.packages.length} Tiers (Purchases Disabled)`
+            : `${game.packages.length} Packages Available`;
+    }
     grid.innerHTML = "";
 
     game.packages.forEach(pkg => {
-        const isSelected = pkg.id === selectedMooGoldPackageId;
+        const isSelected = !locked && pkg.id === selectedMooGoldPackageId;
         const card = document.createElement("div");
-        card.className = `p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-            isSelected
-            ? "bg-gradient-to-b from-amber-500/15 via-cyber-card to-cyan-500/15 border-2 border-amber-400 glow-gold scale-102"
-            : "bg-cyber-dark/80 border-cyber-border hover:border-amber-400/60"
-        }`;
-        card.onclick = () => selectMooGoldPackage(pkg.id);
+        card.className = locked
+            ? "p-3.5 rounded-2xl border border-cyber-border/80 bg-cyber-dark/70 text-left flex flex-col justify-between gap-3 opacity-85 cursor-default"
+            : `p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
+                isSelected
+                ? "bg-gradient-to-b from-amber-500/15 via-cyber-card to-cyan-500/15 border-2 border-amber-400 glow-gold scale-102"
+                : "bg-cyber-dark/80 border-cyber-border hover:border-amber-400/60"
+            }`;
+        if (!locked) {
+            card.onclick = () => selectMooGoldPackage(pkg.id);
+        }
+        const priceHtml = locked
+            ? `<span class="font-mono font-bold text-xs uppercase text-amber-300">Unavailable</span>`
+            : `<span class="font-orbitron font-black text-base text-emerald-400">₹${pkg.price}</span>`;
+        const actionBtnHtml = locked
+            ? `<button type="button" disabled aria-disabled="true" class="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-300 border border-amber-500/30 text-[9px] uppercase font-mono font-bold cursor-not-allowed">Locked</button>`
+            : `<button type="button" class="px-2.5 py-1 rounded-lg ${isSelected ? 'bg-amber-400 text-black font-black' : 'bg-white/5 text-gray-300'} text-[10px] uppercase font-mono">${isSelected ? 'Selected' : 'Select'}</button>`;
+
         card.innerHTML = `
             <div class="space-y-1">
                 <div class="flex items-center justify-between">
-                    <span class="text-[8px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">${pkg.tag}</span>
-                    <span class="text-[10px] text-emerald-400 font-mono font-bold">${pkg.bonus}</span>
+                    <span class="text-[8px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-gray-800/80 text-gray-300 border border-cyber-border">${pkg.tag}</span>
+                    <span class="text-[10px] text-amber-300/80 font-mono font-bold">${locked ? 'Compliance Lock' : pkg.bonus}</span>
                 </div>
                 <h4 class="font-orbitron font-extrabold text-sm text-white pt-1 flex items-center gap-1.5">
                     <i class="fa-solid fa-gem text-cyan-400 text-xs"></i> ${pkg.title}
                 </h4>
             </div>
-            <div class="flex items-center justify-between pt-2 border-t border-white/5">
-                <span class="font-orbitron font-black text-base text-emerald-400">₹${pkg.price}</span>
-                <button type="button" class="px-2.5 py-1 rounded-lg ${isSelected ? 'bg-amber-400 text-black font-black' : 'bg-white/5 text-gray-300'} text-[10px] uppercase font-mono">
-                    ${isSelected ? 'Selected' : 'Select'}
-                </button>
+            <div class="flex items-center justify-between pt-2 border-t border-white/5 gap-2">
+                ${priceHtml}
+                ${actionBtnHtml}
             </div>
         `;
         grid.appendChild(card);
@@ -14615,6 +15305,10 @@ function renderMooGoldPackages() {
 }
 
 function selectMooGoldPackage(pkgId) {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
+        return;
+    }
     if (typeof playCyberSound === 'function') playCyberSound('click');
     selectedMooGoldPackageId = pkgId;
     renderMooGoldPackages();
@@ -14624,11 +15318,19 @@ function selectMooGoldPackage(pkgId) {
 function updateMooGoldCheckoutBar() {
     const game = MOOGOLD_CLIENT_CATALOG[selectedMooGoldGameId];
     if (!game) return;
+    const locked = typeof isFrontendFinancialLocked === 'function' ? isFrontendFinancialLocked() : true;
+    const titleEl = document.getElementById("moogold-checkout-summary-title");
+    const priceEl = document.getElementById("moogold-checkout-summary-price");
+
+    if (locked) {
+        if (titleEl) titleEl.innerText = `${game.name} • Purchases Disabled`;
+        if (priceEl) priceEl.innerText = "Unavailable";
+        return;
+    }
+
     const pkg = game.packages.find(p => p.id === selectedMooGoldPackageId);
     if (!pkg) return;
 
-    const titleEl = document.getElementById("moogold-checkout-summary-title");
-    const priceEl = document.getElementById("moogold-checkout-summary-price");
     if (titleEl) titleEl.innerText = `${game.name} • ${pkg.title}`;
     if (priceEl) priceEl.innerText = `₹${pkg.price}`;
 
@@ -14643,6 +15345,10 @@ function onPlayerUidInputChanged(val) {
 }
 
 function verifyPlayerUid() {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
+        return;
+    }
     if (typeof playCyberSound === 'function') playCyberSound('click');
     const uidInp = document.getElementById("moogold-player-uid-input");
     const zoneInp = document.getElementById("moogold-zone-id-input");
@@ -14673,6 +15379,11 @@ function openUidGuideModal() {
 }
 
 async function executeMooGoldPurchase(method) {
+    if (typeof isFrontendFinancialLocked === 'function' && isFrontendFinancialLocked()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        if (typeof showToast === 'function') showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
+        return;
+    }
     if (typeof playCyberSound === 'function') playCyberSound('click');
 
     // Registered user check: only authenticated registered gamers can buy
@@ -14702,18 +15413,14 @@ async function executeMooGoldPurchase(method) {
     }
 
     if (method === "BILLDESK_UPI") {
-        selectRechargeAmount(pkg.price);
-        openWalletModal();
-        showToast(`Proceeding to BillDesk Secure Payment for ₹${pkg.price}...`, "info");
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
         return;
     }
 
     // Vault Cash purchase
     const currentBal = state.walletBalance || 0;
     if (currentBal < pkg.price) {
-        showToast(`Insufficient Vault Cash (Available: ₹${currentBal}). Opening Cashier...`, "warning");
-        selectRechargeAmount(pkg.price);
-        openWalletModal();
+        showToast(FRONTEND_FINANCIAL_LOCK_DETAIL, "warning");
         return;
     }
 
@@ -14887,13 +15594,10 @@ async function submitUserFeedback() {
         }).catch(() => {});
     } catch (e) {}
 
-    // Reward user with +50 Nexus Coins
-    state.nexusCoins = (state.nexusCoins ?? 0) + 50;
-    updateHeaderProfile();
     closeModal("modal-feedback");
     if (descEl) descEl.value = "";
     if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast("🎉 Thank you! Feedback submitted & +50 Nexus Coins credited!", "success");
+    showToast("Feedback submitted successfully.", "success");
 }
 
 // ============================================================
@@ -15059,29 +15763,24 @@ function updateMooGoldUserBanner() {
     if (!banner) return;
 
     if (state.user && !state.user.isGuest && state.user.username) {
-        let balDisplay = "Unavailable";
-        if (state.walletBalanceStatus === 'verified' && state.walletBalance !== null && state.walletBalance !== undefined && !isNaN(state.walletBalance)) {
-            balDisplay = `₹${Math.round(state.walletBalance).toLocaleString('en-IN')}`;
-        }
         banner.innerHTML = `
             <div class="flex items-center gap-3">
-                <div class="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center text-lg flex-shrink-0">
-                    <i class="fa-solid fa-circle-check"></i>
+                <div class="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center text-lg flex-shrink-0">
+                    <i class="fa-solid fa-lock"></i>
                 </div>
                 <div>
-                    <div class="flex items-center gap-2">
-                        <span class="text-xs font-bold text-white uppercase font-orbitron">REGISTERED MEMBER ACCOUNT:</span>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="text-xs font-bold text-amber-300 uppercase font-orbitron">PURCHASES DISABLED &bull; CATALOG PREVIEW:</span>
                         <span class="text-xs font-mono font-bold text-cyan-300">@${escapeHtml(state.user.username)}</span>
-                        <span class="px-2 py-0.2 rounded-full text-[9px] font-mono font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">VERIFIED</span>
                     </div>
-                    <div class="text-[11px] text-gray-400 font-mono mt-0.5">
-                        In-Game Direct Delivery Ready &bull; Available Vault Cash: <strong class="text-emerald-400 font-bold">${balDisplay}</strong>
+                    <div class="text-[11px] text-gray-300 font-mono mt-0.5">
+                        Game credit purchases and UID top-ups are currently disabled pending regulatory and legal compliance.
                     </div>
                 </div>
             </div>
-            <button type="button" onclick="openWalletModal()" class="px-3.5 py-1.5 rounded-xl bg-cyber-dark border border-emerald-500/40 hover:border-emerald-400 text-emerald-400 font-bold text-xs uppercase font-mono tracking-wider transition-all flex items-center gap-1.5 cursor-pointer shadow">
-                <i class="fa-solid fa-bolt"></i> Recharge Vault
-            </button>
+            <span class="px-3.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 font-bold text-xs uppercase font-mono tracking-wider flex items-center gap-1.5 cursor-not-allowed">
+                <i class="fa-solid fa-lock"></i> Purchases Disabled
+            </span>
         `;
     } else {
         banner.innerHTML = `
@@ -15090,19 +15789,16 @@ function updateMooGoldUserBanner() {
                     <i class="fa-solid fa-lock"></i>
                 </div>
                 <div>
-                    <div class="text-xs font-bold text-amber-300 uppercase font-orbitron">REGISTERED USER FEATURE</div>
+                    <div class="text-xs font-bold text-amber-300 uppercase font-orbitron">PURCHASES DISABLED &bull; CATALOG PREVIEW</div>
                     <div class="text-[11px] text-gray-300 font-mono mt-0.5">
-                        Please sign in with your registered account to purchase Diamonds &amp; Game Credits safely to your UID.
+                        Game credit purchases and UID top-ups are currently unavailable pending regulatory and legal compliance.
                     </div>
                 </div>
             </div>
             <div class="flex items-center gap-2">
-                <button type="button" onclick="openAuthModal('login')" class="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 font-bold text-xs uppercase font-mono tracking-wider transition-all cursor-pointer">
-                    Sign In
-                </button>
-                <button type="button" onclick="openAuthModal('register')" class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-black font-extrabold text-xs uppercase font-mono tracking-wider transition-all cursor-pointer shadow">
-                    Register
-                </button>
+                <span class="px-3.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 font-bold text-xs uppercase font-mono tracking-wider flex items-center gap-1.5 cursor-not-allowed">
+                    <i class="fa-solid fa-lock"></i> Purchases Disabled
+                </span>
             </div>
         `;
     }
@@ -15126,19 +15822,19 @@ async function loadAdminMooGoldTab() {
                 <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 relative z-10">
                     <div class="space-y-1.5">
                         <div class="flex items-center gap-2.5">
-                            <span class="px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 flex items-center gap-1.5">
-                                <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
-                                OFFICIAL MOOGOLD PARTNER API
+                            <span class="px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1.5">
+                                <i class="fa-solid fa-flask"></i>
+                                ISOLATED PREVIEW TELEMETRY (ADMIN SANDBOX)
                             </span>
-                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
-                                RAIL: LIVE &bull; 42ms
+                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-red-500/20 text-red-300 border border-red-500/40">
+                                LIVE RAIL: DISABLED (HTTP 503)
                             </span>
                         </div>
                         <h3 class="font-orbitron font-black text-xl sm:text-2xl text-white uppercase tracking-wide flex items-center gap-2">
-                            <i class="fa-solid fa-gem text-cyan-400"></i> MooGold Reseller Operations Hub
+                            <i class="fa-solid fa-gem text-cyan-400"></i> MooGold Preview Ops (Non-Transactional)
                         </h3>
-                        <p class="text-xs text-gray-300 max-w-2xl font-mono">
-                            Partner ID: <strong class="text-white">${config.partner_id}</strong> &bull; Endpoint: <span class="text-cyan-300">${config.api_endpoint}</span> &bull; SHA-256 Authentication Active.
+                        <p class="text-xs text-amber-200/90 max-w-2xl font-mono">
+                            Monetary transactions &amp; live reseller rails are disabled pending regulatory compliance. Metrics below are isolated local preview placeholders only.
                         </p>
                     </div>
 
@@ -15247,9 +15943,9 @@ async function loadAdminMooGoldTab() {
                 <div class="p-5 sm:p-6 rounded-2xl bg-cyber-card border border-cyber-border space-y-4 shadow-lg lg:col-span-2">
                     <div class="border-b border-cyber-border/70 pb-3 flex items-center justify-between">
                         <h4 class="font-orbitron font-extrabold text-sm text-white uppercase flex items-center gap-2">
-                            <i class="fa-solid fa-paper-plane text-emerald-400"></i> Admin Direct Top-Up Dispatcher (Manual / Support)
+                            <i class="fa-solid fa-flask text-amber-400"></i> Isolated Preview Top-Up Simulator (Admin Only)
                         </h4>
-                        <span class="text-[10px] font-mono text-emerald-400 font-bold">EXECUTIVE BYPASS</span>
+                        <span class="text-[10px] font-mono text-amber-300 font-bold">LOCAL PREVIEW ONLY &bull; NO LIVE DISPATCH</span>
                     </div>
                     <form onsubmit="dispatchAdminTestTopup(event)" class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
                         <div class="space-y-1">
@@ -15415,66 +16111,17 @@ function toggleAdminMooGoldGame(gameId) {
 }
 
 function topupAdminMooGoldFloat() {
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const addAmt = prompt("Enter USD float capital amount to add to MooGold working balance (e.g. 500):", "500");
-    if (!addAmt) return;
-    const num = parseFloat(addAmt);
-    if (isNaN(num) || num <= 0) {
-        showToast("Please enter a valid amount", "warning");
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    if (isFrontendFinancialLocked()) {
+        showToast("[Isolated Preview] Live MooGold float top-ups are disabled pending compliance.", "warning");
         return;
     }
-    const cfg = getAdminMooGoldConfig();
-    cfg.partner_float_usd += num;
-    saveAdminMooGoldConfig(cfg);
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`✓ $${num} USD added to MooGold partner balance! Current: $${cfg.partner_float_usd.toFixed(2)} USD`, "success");
-    loadAdminMooGoldTab();
 }
 
 function dispatchAdminTestTopup(e) {
     if (e) e.preventDefault();
-    if (typeof playCyberSound === 'function') playCyberSound('click');
-    const gameSel = document.getElementById("admin-test-game");
-    const uidInp = document.getElementById("admin-test-uid");
-    const gameId = gameSel?.value || "free_fire";
-    const uid = uidInp?.value?.trim();
-
-    if (!uid || uid.length < 3) {
-        showToast("Please enter a valid Player UID", "warning");
-        return;
-    }
-
-    const game = MOOGOLD_CLIENT_CATALOG[gameId] || MOOGOLD_CLIENT_CATALOG["free_fire"];
-    const pkg = game.packages[0];
-    const orderId = `NX-MG-${Date.now().toString().slice(-6)}`;
-    const moogoldRef = `MG-TEST-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-
-    const newOrder = {
-        order_id: orderId,
-        moogold_ref: moogoldRef,
-        username: "ADMIN_DISPATCH",
-        game_id: gameId,
-        game_name: game.name,
-        package_title: pkg.title,
-        diamonds: pkg.diamonds,
-        player_uid: uid,
-        zone: "Test",
-        price: pkg.price,
-        cost: Math.round(pkg.price * 0.88),
-        profit: Math.round(pkg.price * 0.12),
-        status: "DELIVERED",
-        payment_method: "ADMIN_OVERRIDE",
-        created_at: new Date().toISOString()
-    };
-
-    const orders = getMooGoldOrders();
-    orders.unshift(newOrder);
-    saveMooGoldOrders(orders);
-
-    if (uidInp) uidInp.value = "";
-    if (typeof playCyberSound === 'function') playCyberSound('success');
-    showToast(`✓ Test top-up (${pkg.title}) transmitted to UID ${uid}! Order ${orderId}`, "success");
-    loadAdminMooGoldTab();
+    if (typeof playCyberSound === 'function') playCyberSound('error');
+    showToast("[Isolated Preview Only] Live MooGold order dispatch is disabled (HTTP 503).", "warning");
 }
 
 function goToUserDiamondStore() {
@@ -15679,20 +16326,7 @@ async function handleGoogleAuthSuccess(googleUser, twoFactorCode = null) {
             window._pendingGoogleAuth = null;
             state.token = data.token;
             state.user = data.user;
-            if (data.user.wallet_balance !== undefined && data.user.wallet_balance !== null) {
-                state.walletBalance = Number(data.user.wallet_balance);
-                state.walletBalanceStatus = 'verified';
-            } else {
-                state.walletBalance = null;
-                state.walletBalanceStatus = 'unavailable';
-            }
-            if (data.user.nexus_coins !== undefined && data.user.nexus_coins !== null) {
-                state.nexusCoins = Number(data.user.nexus_coins);
-                state.nexusCoinsStatus = 'verified';
-            } else {
-                state.nexusCoins = null;
-                state.nexusCoinsStatus = 'unavailable';
-            }
+            applyAuthWalletBalanceState(data);
             state.dailyStreak = data.user.daily_streak || 1;
             state.referralCode = data.user.referral_code;
 
@@ -15749,6 +16383,12 @@ async function handleUpdateAdminCredentials(e) {
     if (e && e.preventDefault) e.preventDefault();
     if (typeof playCyberSound === 'function') playCyberSound('click');
 
+    if (!isMainAdminUser()) {
+        if (typeof playCyberSound === 'function') playCyberSound('error');
+        showToast("⛔ Supreme Authority Required: Only Master Administrator can update admin credentials.", "error");
+        return null;
+    }
+
     const username = (document.getElementById('admin-change-username')?.value || '').trim();
     const currentPw = (document.getElementById('admin-change-current-pw')?.value || '').trim();
     const newPw = (document.getElementById('admin-change-new-pw')?.value || '').trim();
@@ -15758,96 +16398,74 @@ async function handleUpdateAdminCredentials(e) {
 
     if (!username) {
         showToast("Username cannot be empty.", "error");
-        return;
+        return null;
     }
     if (!currentPw) {
         showToast("Please enter your current password to authorize changes.", "error");
-        return;
+        return null;
     }
     if (newPw) {
-        if (newPw.length < 6) {
-            showToast("New password must be at least 6 characters.", "error");
-            return;
+        const pwCheck = validateAdminPasswordPolicy(newPw);
+        if (!pwCheck.valid) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
+            showToast(pwCheck.message, "error");
+            return null;
         }
         if (newPw !== confirmPw) {
+            if (typeof playCyberSound === 'function') playCyberSound('error');
             showToast("New passwords do not match.", "error");
-            return;
+            return null;
         }
     }
 
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin"></i> Updating...`;
-    }
-
-    try {
-        const payload = {
+    const result = await runAdminMutation({
+        lockKey: "update_admin_credentials",
+        url: "/api/admin/credentials/update",
+        method: "POST",
+        body: {
             current_password: currentPw,
             new_username: username,
             new_password: newPw || null,
             two_factor_code: code2fa || null
-        };
+        },
+        buttonEl: btn,
+        busyLabel: "Updating...",
+        fallbackError: "Failed to update administrator credentials."
+    });
 
-        const headers = { "Content-Type": "application/json" };
-        if (state.token) headers["Authorization"] = "Bearer " + state.token;
-        const res = await fetch("/api/admin/credentials/update", {
-            method: "POST",
-            headers: headers,
-            body: JSON.stringify(payload)
-        });
-
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-            if (typeof playCyberSound === 'function') playCyberSound('error');
-            showToast("❌ " + (data.detail || "Failed to update credentials."), "error");
-            return;
-        }
-
-        if (typeof playCyberSound === 'function') playCyberSound('success');
-        showToast("✓ " + (data.message || "Admin credentials updated successfully!"), "success");
-
-        // Update active session state
-        if (data.token) {
-            state.token = data.token;
-            try { localStorage.setItem("nexus_token", data.token); } catch (e) {}
-        }
-        if (data.user) {
-            state.user = { ...state.user, ...data.user };
-            try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (e) {}
-        }
-
-        // Also update local registered gamers if present
-        try {
-            const regUsers = JSON.parse(localStorage.getItem("nexus_registered_gamers") || "[]");
-            const idx = regUsers.findIndex(u => u.role === 'ADMIN' || u.id === state.user.id);
-            if (idx !== -1) {
-                regUsers[idx].username = username;
-                if (newPw) regUsers[idx].password = newPw;
-                localStorage.setItem("nexus_registered_gamers", JSON.stringify(regUsers));
-            }
-        } catch(e) {}
-
-        if (typeof updateHeaderProfile === 'function') updateHeaderProfile();
-
-        // Clear password fields
-        const curEl = document.getElementById('admin-change-current-pw');
-        const newEl = document.getElementById('admin-change-new-pw');
-        const confEl = document.getElementById('admin-change-confirm-pw');
-        const c2faEl = document.getElementById('admin-change-2fa');
-        if (curEl) curEl.value = '';
-        if (newEl) newEl.value = '';
-        if (confEl) confEl.value = '';
-        if (c2faEl) c2faEl.value = '';
-
-    } catch (err) {
-        showToast("Network error updating credentials.", "error");
-    } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = `<i class="fa-solid fa-check"></i> <span>Update Admin Credentials</span>`;
-        }
+    if (!result.ok) {
+        return null;
     }
+
+    const data = result.data;
+    if (data.status === "NOOP") {
+        showToast(data.message || "No credential changes submitted.", "info");
+        return data;
+    }
+
+    if (typeof playCyberSound === 'function') playCyberSound('success');
+    showToast("✓ " + (data.message || "Admin credentials updated successfully!"), "success");
+
+    // Update active session state solely from confirmed server response
+    if (isValidAuthToken(data.token)) {
+        state.token = data.token;
+        try { localStorage.setItem("nexus_token", data.token); } catch (err) {}
+    }
+    if (data.user && typeof data.user === "object") {
+        state.user = { ...(state.user || {}), ...data.user };
+        try { localStorage.setItem("nexus_user", JSON.stringify(state.user)); } catch (err) {}
+    }
+
+    // Never store plaintext passwords in localStorage or sessionStorage
+    if (typeof updateHeaderProfile === 'function') updateHeaderProfile();
+
+    // Clear transient password & OTP fields immediately
+    ['admin-change-current-pw', 'admin-change-new-pw', 'admin-change-confirm-pw', 'admin-change-2fa'].forEach(fid => {
+        const el = document.getElementById(fid);
+        if (el) el.value = '';
+    });
+
+    return data;
 }
 window.handleUpdateAdminCredentials = handleUpdateAdminCredentials;
 
@@ -15905,7 +16523,7 @@ async function handleUserChangeCredentials(e) {
     }
 
     try {
-        const isAdmin = state.user && (state.user.role === 'ADMIN' || state.user.role === 'SUPERADMIN');
+        const isAdmin = isMainAdminUser();
         const endpoint = isAdmin ? "/api/admin/credentials/update" : "/api/users/profile/update";
         const payload = isAdmin ? {
             current_password: currentPw,
@@ -16231,6 +16849,8 @@ window.deleteTickerItem = deleteTickerItem;
 async function resendLogin2FAOTP(btnEl = null) {
     if (typeof playCyberSound === 'function') playCyberSound('click');
     const btn = (btnEl && btnEl.tagName) ? btnEl : document.getElementById("btn-resend-login-2fa");
+    const origText = btn ? btn.innerText : "Resend OTP";
+    let startCooldown = false;
     if (btn) {
         btn.disabled = true;
         btn.innerText = "Sending...";
@@ -16247,33 +16867,49 @@ async function resendLogin2FAOTP(btnEl = null) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
+            startCooldown = true;
             if (data.challenge_id) {
                 window._current2FAChallengeId = data.challenge_id;
             }
-            showToast("📲 Fresh 2FA OTP code dispatched!", "success");
+            showToast(data.message || "📲 Fresh 2FA verification check dispatched!", "success");
             const demoChip = document.getElementById("login-2fa-demo-chip");
-            const inputEl = document.getElementById("login-2fa-code");
             if (demoChip) {
                 demoChip.classList.add("hidden");
             }
+            const modalInput = document.getElementById("login-2fa-code");
+            const landingInput = document.getElementById("landing-login-2fa-code");
+            if (modalInput) modalInput.value = "";
+            if (landingInput) landingInput.value = "";
+            const modalEl = document.getElementById("modal-login");
+            const isModalOpen = modalEl && !modalEl.classList.contains("hidden");
+            const focusTarget = isModalOpen ? (modalInput || landingInput) : (landingInput || modalInput);
+            if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
         } else {
-            showToast(data.detail || "Could not resend OTP.", "error");
+            if (res.status === 429) {
+                startCooldown = true;
+            }
+            showToast(data.detail || `Could not resend OTP (HTTP ${res.status}).`, "error");
         }
     } catch(e) {
         showToast("Network error resending OTP.", "error");
     } finally {
         if (btn) {
-            let countdown = 30;
-            const timer = setInterval(() => {
-                countdown--;
-                if (countdown > 0) {
-                    btn.innerText = `Resend (${countdown}s)`;
-                } else {
-                    clearInterval(timer);
-                    btn.innerText = "Resend OTP";
-                    btn.disabled = false;
-                }
-            }, 1000);
+            if (startCooldown) {
+                let countdown = 30;
+                const timer = setInterval(() => {
+                    countdown--;
+                    if (countdown > 0) {
+                        btn.innerText = `Resend (${countdown}s)`;
+                    } else {
+                        clearInterval(timer);
+                        btn.innerText = origText || "Resend OTP";
+                        btn.disabled = false;
+                    }
+                }, 1000);
+            } else {
+                btn.innerText = origText || "Resend OTP";
+                btn.disabled = false;
+            }
         }
     }
 }
@@ -16985,3 +17621,142 @@ async function executeDisputeResolution() {
         execBtn.innerHTML = origText;
     }
 }
+
+// ==========================================
+// BATCH 3 UI HELPERS (RULES SCROLL, MEDIA LIGHTBOX, INFO DISPATCH)
+// ==========================================
+
+function scrollToRulesFaq() {
+    if (typeof switchTab === 'function') {
+        switchTab('tournaments');
+    }
+    setTimeout(() => {
+        const el = document.getElementById('section-rules-faq');
+        if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+    }, 80);
+}
+window.scrollToRulesFaq = scrollToRulesFaq;
+
+function openMediaLightbox(src, title, subtitle) {
+    const imgEl = document.getElementById('lightbox-media-img');
+    const titleEl = document.getElementById('lightbox-media-title');
+    const subEl = document.getElementById('lightbox-media-subtitle');
+    if (imgEl && src) imgEl.src = src;
+    if (titleEl) titleEl.textContent = title || 'Arena Gallery Preview';
+    if (subEl) subEl.textContent = subtitle || 'Nexus Gaming Arena Archive';
+    if (typeof openModal === 'function') {
+        openModal('modal-media-lightbox');
+    } else {
+        const m = document.getElementById('modal-media-lightbox');
+        if (m) {
+            m.classList.remove('hidden');
+            m.classList.add('flex');
+        }
+    }
+}
+window.openMediaLightbox = openMediaLightbox;
+
+function openInfoArticleModal(topicKey) {
+    const topics = {
+        briefing: {
+            badge: 'CIRCUIT BRIEFING',
+            title: 'Season 1 Esports Format & Match Rules',
+            body: '<p>Nexus Gaming Arena hosts structured collegiate and open-bracket scrims across BGMI, Free Fire MAX, Valorant, and MLBB.</p><p><strong>Fair Play Standard:</strong> Screen recordings, emulator restrictions per lobby type, and verified in-game UIDs apply to all competitive matches. Monetary entry fees and payouts remain disabled pending legal compliance.</p>'
+        },
+        arena_notes: {
+            badge: 'ARENA PATCH NOTES',
+            title: 'Lobby Sync, Bracket Dispatch & Security Posture',
+            body: '<p>Current Season 1 infrastructure prioritizes low-latency tournament browsing, role-based referee arbitration, and mandatory 2FA controls for administrative sessions.</p><p>Signed-in players can register free slots, inspect match schedules, and track daily quests from their Gamer Hub.</p>'
+        },
+        collegiate: {
+            badge: 'COLLEGIATE ESPORTS',
+            title: 'Campus Qualifiers & Student Squad Registration',
+            body: '<p>College teams across Bengaluru, Mumbai, Hyderabad, and Delhi hubs compete in free regional brackets.</p><p>Reach out to <strong>community@nexusarena.gg</strong> or join via the Gamer Grievance & Support form to coordinate campus scrims.</p>'
+        },
+        community: {
+            badge: 'COMMUNITY DISPATCH',
+            title: 'Official Community Channels & Verification',
+            body: '<p>Official community dispatches, bracket announcements, and referee contact updates are coordinated through <strong>community@nexusarena.gg</strong> and our verified Discord invite (<strong>discord.gg/nexusarena</strong>).</p><p>External social profiles are linked progressively as regional hubs go live.</p>'
+        },
+        partners: {
+            badge: 'PARTNERSHIPS',
+            title: 'Collegiate Organizers & Brand Partnerships',
+            body: '<p>Interested in co-hosting a free community tournament or campus circuit? Write to <strong>operations@nexusarena.gg</strong> with event scope, game titles, and proposed bracket size.</p>'
+        },
+        about: {
+            badge: 'ABOUT NEXUS ARENA',
+            title: 'Competitive Esports Infrastructure',
+            body: '<p>Nexus Gaming Arena is built in Bengaluru to power clean, fair-play competitive tournaments, national skill leaderboards, and referee-moderated dispute resolution.</p>'
+        },
+        careers: {
+            badge: 'CAREERS',
+            title: 'Moderators, Casters & Operations Roles',
+            body: '<p>Looking to officiate brackets or contribute to arena engineering? Send your tournament ops or engineering portfolio to <strong>operations@nexusarena.gg</strong>.</p>'
+        },
+        privacy: {
+            badge: 'DATA PROTECTION',
+            title: 'Privacy & Indian Data Localization Notice',
+            body: '<p>Player account records, gameplay identifiers, and security audit logs follow strict Indian data localization posture. Passwords are stored using secure one-way hashes, and administrative access enforces multi-factor verification.</p>'
+        },
+        terms: {
+            badge: 'PLATFORM TERMS',
+            title: 'Terms of Competitive Play',
+            body: '<p>Participation on Nexus Gaming Arena is limited to non-monetary competitive play while payment and coin features remain locked pending regulatory compliance. Multiple accounts, match fixing, or third-party cheat tools result in immediate disqualification.</p>'
+        },
+        fairplay: {
+            badge: 'ANTI-CHEAT CHARTER',
+            title: 'Fair Play & Dispute Arbitration Policy',
+            body: '<p>Every contested lobby result can be flagged for referee inspection with screenshot or clip evidence. Moderator determinations are logged with full audit history.</p>'
+        }
+    };
+    const item = topics[topicKey] || topics.community;
+    const badgeEl = document.getElementById('info-article-badge');
+    const titleEl = document.getElementById('info-article-title');
+    const bodyEl = document.getElementById('info-article-body');
+    if (badgeEl) badgeEl.textContent = item.badge;
+    if (titleEl) titleEl.textContent = item.title;
+    if (bodyEl) bodyEl.innerHTML = item.body;
+    if (typeof openModal === 'function') {
+        openModal('modal-info-article');
+    } else {
+        const m = document.getElementById('modal-info-article');
+        if (m) {
+            m.classList.remove('hidden');
+            m.classList.add('flex');
+        }
+    }
+}
+window.openInfoArticleModal = openInfoArticleModal;
+
+function renderLiveMatchesSchedule(tournamentsList) {
+    const el = document.getElementById('live-matches-schedule-list');
+    if (!el) return;
+    if (!Array.isArray(tournamentsList) || tournamentsList.length === 0) {
+        return; // Keep clean default notice when backend has no active schedule
+    }
+    el.innerHTML = tournamentsList.slice(0, 4).map(t => {
+        const statusText = (t.status === 'IN_PROGRESS' || t.status === 'Active') ? 'LIVE' : 'SCHEDULED';
+        const statusBadge = statusText === 'LIVE'
+            ? 'bg-red-500/20 text-red-400 border-red-500/40'
+            : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40';
+        const filled = Number(t.participants_count || 0);
+        const cap = Number(t.max_participants || 0);
+        return `
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-cyber-dark/80 border border-cyber-border hover:border-cyan-500/50 transition-all">
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${statusBadge}">${statusText}</span>
+                        <span class="text-xs font-orbitron font-bold text-white truncate">${escapeHtml(t.title || 'Tournament Match')}</span>
+                    </div>
+                    <p class="text-[11px] text-gray-400 mt-1">${escapeHtml(t.game_title || 'Esports')} &bull; ${escapeHtml(t.map_name || 'Arena')} &bull; ${filled}/${cap || '—'} Slots</p>
+                </div>
+                <button type="button" onclick="viewTournamentBracket('${t.id}')" class="px-3 py-1.5 rounded-lg bg-cyber-card border border-cyber-border hover:border-cyan-400 text-[11px] font-bold text-gray-200 hover:text-white cursor-pointer self-start sm:self-auto shrink-0">
+                    View Bracket
+                </button>
+            </div>
+        `;
+    }).join('');
+}
+window.renderLiveMatchesSchedule = renderLiveMatchesSchedule;
